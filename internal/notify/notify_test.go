@@ -25,7 +25,7 @@ var sample = event.Event{Source: "test", Registry: "ghcr.io", Repository: "a/b<c
 func TestSlackDiscordWebhook(t *testing.T) {
 	var body []byte
 	var hdr http.Header
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
 		hdr = r.Header.Clone()
 	}))

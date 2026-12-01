@@ -24,7 +24,7 @@ func fakeRegistry(t *testing.T, digests map[string]string, mu *sync.Mutex) *http
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
 			if u, p, ok := r.BasicAuth(); !ok || u != "u" || p != "p" {
-				http.Error(w, "no", 401)
+				http.Error(w, "no", http.StatusUnauthorized)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"token": "T"})
@@ -32,7 +32,7 @@ func fakeRegistry(t *testing.T, digests map[string]string, mu *sync.Mutex) *http
 		}
 		if r.Header.Get("Authorization") != "Bearer T" {
 			w.Header().Set("Www-Authenticate", `Bearer realm="`+srv.URL+`/token",service="fake"`)
-			http.Error(w, "auth", 401)
+			http.Error(w, "auth", http.StatusUnauthorized)
 			return
 		}
 		mu.Lock()

@@ -38,7 +38,7 @@ func (r *Registry) Inc(name string, labels ...string) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, "%s=%q", labels[i], labels[i+1])
+		_, _ = fmt.Fprintf(&b, "%s=%q", labels[i], labels[i+1])
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -59,12 +59,12 @@ func (r *Registry) WriteText(w io.Writer) {
 	sort.Strings(names)
 	for _, n := range names {
 		if h := r.help[n]; h != "" {
-			fmt.Fprintf(w, "# HELP %s %s\n", n, h)
+			_, _ = fmt.Fprintf(w, "# HELP %s %s\n", n, h)
 		}
-		fmt.Fprintf(w, "# TYPE %s counter\n", n)
+		_, _ = fmt.Fprintf(w, "# TYPE %s counter\n", n)
 		series := r.counters[n]
 		if len(series) == 0 {
-			fmt.Fprintf(w, "%s 0\n", n)
+			_, _ = fmt.Fprintf(w, "%s 0\n", n)
 			continue
 		}
 		keys := make([]string, 0, len(series))
@@ -74,9 +74,9 @@ func (r *Registry) WriteText(w io.Writer) {
 		sort.Strings(keys)
 		for _, k := range keys {
 			if k == "" {
-				fmt.Fprintf(w, "%s %g\n", n, series[k])
+				_, _ = fmt.Fprintf(w, "%s %g\n", n, series[k])
 			} else {
-				fmt.Fprintf(w, "%s{%s} %g\n", n, k, series[k])
+				_, _ = fmt.Fprintf(w, "%s{%s} %g\n", n, k, series[k])
 			}
 		}
 	}

@@ -52,8 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	path := fs.String("config", def, "configuration file (env PUSHWATCH_CONFIG)")
 	if cmd == "version" || cmd == "help" {
-		fmt.Fprintf(stdout, usage, version)
-		fmt.Fprintf(stdout, "commit %s\n", commit)
+		_, _ = fmt.Fprintf(stdout, usage, version)
+		_, _ = fmt.Fprintf(stdout, "commit %s\n", commit)
 		return 0
 	}
 	if err := fs.Parse(args); err != nil {
@@ -61,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
-		fmt.Fprintln(stderr, "pushwatch:", err)
+		_, _ = fmt.Fprintln(stderr, "pushwatch:", err)
 		return 1
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
@@ -69,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "serve":
 		err = serve(cfg, log)
 	case "check":
-		fmt.Fprintf(stdout, "ok: %d notifier(s), %d webhook(s), %d subscription(s), %d poll target(s)\n",
+		_, _ = fmt.Fprintf(stdout, "ok: %d notifier(s), %d webhook(s), %d subscription(s), %d poll target(s)\n",
 			len(cfg.Notifiers), len(cfg.Webhooks), len(cfg.Subscriptions), len(cfg.Poll.Targets))
 	case "test":
 		err = sendTest(cfg, fs.Args(), stdout)
@@ -80,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "pushwatch:", err)
+		_, _ = fmt.Fprintln(stderr, "pushwatch:", err)
 		return 1
 	}
 	return 0
@@ -184,7 +184,7 @@ func healthcheck(cfg *config.Config) error {
 		host = "127.0.0.1"
 	}
 	c := &http.Client{Timeout: 4 * time.Second}
-	resp, err := c.Get("http://" + net.JoinHostPort(host, port) + "/healthz") // #nosec G107 -- loopback probe
+	resp, err := c.Get("http://" + net.JoinHostPort(host, port) + "/healthz") // #nosec G107 G704 -- loopback probe
 	if err != nil {
 		return err
 	}
