@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -302,4 +303,39 @@ func FuzzVerifyJWS(f *testing.F) {
 			t.Fatalf("verified an envelope against an empty trust pool: %q", raw)
 		}
 	})
+}
+
+// TestNotationRealEnvelope verifies a signature produced by the real notation
+// CLI 1.3.2 (`notation cert generate-test`, `notation sign`; PS256 / RSA).
+// The signer certificate is only valid for 24 hours, so the check runs at a
+// fixed time inside its validity window.
+func TestNotationRealEnvelope(t *testing.T) {
+	const digest = "sha256:f97baa533a26513c453a362be331a43eb60214302f449c16571b23cea141dce4"
+	env, err := os.ReadFile("testdata/notation-real-envelope.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, err := os.ReadFile("testdata/notation-real-signer.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := ParseCerts(string(crt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+
+	signer, err := verifyJWS(env, digest, roots, at)
+	if err != nil || !strings.Contains(signer, "pushwatch-test") {
+		t.Fatalf("real notation signature must verify: %q %v", signer, err)
+	}
+	if _, err := verifyJWS(env, "sha256:"+strings.Repeat("0", 64), roots, at); err == nil {
+		t.Fatal("must not verify for another digest")
+	}
+	if _, err := verifyJWS(env, digest, roots, at.Add(48*time.Hour)); err == nil {
+		t.Fatal("must not verify after the certificate expired")
+	}
+	if _, err := verifyJWS(env, digest, x509.NewCertPool(), at); err == nil {
+		t.Fatal("must not verify against an empty trust pool")
+	}
 }

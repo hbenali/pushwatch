@@ -93,7 +93,7 @@ What is checked:
 | | Supported | Not supported |
 | --- | --- | --- |
 | **cosign** | key-pair signatures stored as the classic `sha256-<digest>.sig` artifact (ECDSA, RSA, Ed25519 public keys). The payload must name the pushed digest, so a signature cannot be replayed onto another image. Tested against the real `cosign` 2.5 | keyless signing (Fulcio certificates, Rekor transparency log), signatures stored only as sigstore bundles; use `cosign verify` for those |
-| **Notation** | JWS signatures (ES256/384/512, PS256/384/512) found through the OCI referrers API or the tag fallback; the certificate chain must lead to one of your `trusted_certs` and the payload must name the digest | COSE envelopes, trust-policy scopes and identities, revocation (CRL/OCSP), timestamp countersignatures. **Not yet tested against the `notation` CLI**, only against envelopes generated in the test suite |
+| **Notation** | JWS signatures (ES256/384/512, PS256/384/512) found through the OCI referrers API or the tag fallback; the certificate chain must lead to one of your `trusted_certs` and the payload must name the digest. Works on registries without the referrers API (tag-schema fallback). Tested against the real `notation` 1.3.2 (PS256 / RSA) | COSE envelopes, trust-policy scopes and identities, revocation (CRL/OCSP), timestamp countersignatures |
 
 A signature that pushwatch cannot verify is reported as not verified, never as verified.
 
