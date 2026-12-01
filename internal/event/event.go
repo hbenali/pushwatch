@@ -47,9 +47,15 @@ type Details struct {
 	Official  bool       `json:"official"` // Docker Official Image (docker.io/library/*)
 	MultiArch bool       `json:"multi_arch"`
 	Platforms []Platform `json:"platforms,omitempty"`
-	// Signed: a cosign signature artifact exists for the digest. Presence only:
-	// the signature is NOT cryptographically verified.
+	// Signed: a signature artifact (cosign or Notation) exists for the digest.
+	// Presence only; see Verified.
 	Signed bool `json:"signed"`
+	// Checked: trusted keys or certificates are configured, so signatures were
+	// verified cryptographically. Verified: one verified; VerifiedBy names the
+	// method and key or certificate subject, e.g. "cosign key release".
+	Checked    bool   `json:"checked"`
+	Verified   bool   `json:"verified"`
+	VerifiedBy string `json:"verified_by,omitempty"`
 	// Attested: provenance/SBOM attestations are attached (buildx or cosign).
 	Attested bool `json:"attested"`
 }
@@ -63,8 +69,15 @@ func (d *Details) Badges() []string {
 	if d.Official {
 		b = append(b, "Docker Official Image")
 	}
-	if d.Signed {
-		b = append(b, "signature found")
+	switch {
+	case d.Verified:
+		b = append(b, "signature VERIFIED ("+d.VerifiedBy+")")
+	case d.Signed && d.Checked:
+		b = append(b, "signature NOT verified")
+	case d.Signed:
+		b = append(b, "signature found (unverified)")
+	case d.Checked:
+		b = append(b, "unsigned")
 	}
 	if d.Attested {
 		b = append(b, "attestations found")

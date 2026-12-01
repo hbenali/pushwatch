@@ -2,6 +2,14 @@ package enrich
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,7 +51,10 @@ func TestEnrichMultiArchAndBadges(t *testing.T) {
 	srv := fake(t, &hits, true)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	cfg := &config.Config{Verify: config.Verify{Registries: []config.VerifyRegistry{{Host: host, Insecure: true}}}}
-	en := New(cfg)
+	en, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -59,7 +70,7 @@ func TestEnrichMultiArchAndBadges(t *testing.T) {
 	if len(d.Platforms) != 2 || d.Platforms[1].Name() != "linux/arm64/v8" || d.Platforms[1].Digest != "sha256:arm" {
 		t.Fatalf("platforms %+v", d.Platforms)
 	}
-	if got := d.BadgeText(); got != "signature found, attestations found, multi-arch" {
+	if got := d.BadgeText(); got != "signature found (unverified), attestations found, multi-arch" {
 		t.Fatalf("badges %q", got)
 	}
 }
@@ -68,7 +79,7 @@ func TestEnrichUnsigned(t *testing.T) {
 	var hits atomic.Int32
 	srv := fake(t, &hits, false)
 	host := strings.TrimPrefix(srv.URL, "http://")
-	en := New(&config.Config{Verify: config.Verify{Registries: []config.VerifyRegistry{{Host: host, Insecure: true}}}})
+	en, _ := New(&config.Config{Verify: config.Verify{Registries: []config.VerifyRegistry{{Host: host, Insecure: true}}}})
 	e, err := en.Enrich(context.Background(), event.Event{Registry: host, Repository: "team/app", Tag: "v1", Digest: idxDigest})
 	if err != nil || e.Details.Signed || !e.Details.Attested {
 		t.Fatalf("%v %+v", err, e.Details)
@@ -81,7 +92,7 @@ func TestEnrichNeverContactsUnlistedRegistry(t *testing.T) {
 	var hits atomic.Int32
 	srv := fake(t, &hits, true)
 	host := strings.TrimPrefix(srv.URL, "http://")
-	en := New(&config.Config{}) // host is NOT configured
+	en, _ := New(&config.Config{}) // host is NOT configured
 	e, err := en.Enrich(context.Background(), event.Event{Registry: host, Repository: "team/app", Tag: "v1"})
 	if err != nil || e.Details != nil || hits.Load() != 0 {
 		t.Fatalf("err=%v details=%v hits=%d", err, e.Details, hits.Load())
@@ -106,5 +117,78 @@ func TestIsOfficial(t *testing.T) {
 	}
 	if (&event.Details{Official: true}).BadgeText() != "Docker Official Image" {
 		t.Fatal("badge text")
+	}
+}
+
+// verifyingRegistry serves a single-platform image whose cosign signature was
+// made with key; digest/sig are what a real registry would hold.
+func verifyingRegistry(t *testing.T, key *ecdsa.PrivateKey, signedDigest string) (string, string) {
+	const imgD = "sha256:" + "bbbb"
+	payload := []byte(`{"critical":{"image":{"docker-manifest-digest":"` + signedDigest + `"},"type":"cosign container image signature"}}`)
+	sum := sha256.Sum256(payload)
+	pd := fmt.Sprintf("sha256:%x", sum)
+	h := sha256.Sum256(payload)
+	sig, _ := ecdsa.SignASN1(rand.Reader, key, h[:])
+	sigManifest := fmt.Sprintf(`{"layers":[{"mediaType":"application/vnd.dev.cosign.simplesigning.v1+json","digest":%q,"annotations":{"dev.cosignproject.cosign/signature":%q}}]}`, pd, base64.StdEncoding.EncodeToString(sig))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/manifests/v1"):
+			w.Header().Set("Docker-Content-Digest", imgD)
+			_, _ = w.Write([]byte(`{"mediaType":"application/vnd.oci.image.manifest.v1+json"}`))
+		case strings.HasSuffix(r.URL.Path, "/manifests/sha256-bbbb.sig"):
+			_, _ = w.Write([]byte(sigManifest))
+		case strings.HasSuffix(r.URL.Path, "/blobs/"+pd):
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://"), imgD
+}
+
+func TestEnrichVerifiesWithConfiguredKey(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	pub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	oder, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
+	otherPub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: oder}))
+
+	for name, c := range map[string]struct {
+		trusted, signedFor, want string
+	}{
+		"verified":     {pub, "sha256:bbbb", "signature VERIFIED (cosign key release)"},
+		"wrong key":    {otherPub, "sha256:bbbb", "signature NOT verified"},
+		"wrong digest": {pub, "sha256:cccc", "signature NOT verified"},
+	} {
+		host, _ := verifyingRegistry(t, key, c.signedFor)
+		en, err := New(&config.Config{Verify: config.Verify{
+			Registries: []config.VerifyRegistry{{Host: host, Insecure: true}},
+			Cosign:     config.VerifyCosign{Keys: []config.CosignKey{{Name: "release", Key: c.trusted}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := en.Enrich(context.Background(), event.Event{Registry: host, Repository: "team/app", Tag: "v1"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := e.Details.BadgeText(); got != c.want {
+			t.Errorf("%s: badge %q want %q", name, got, c.want)
+		}
+	}
+
+	// keys configured but the image is unsigned
+	var hits atomic.Int32
+	srv := fake(t, &hits, false)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	en, _ := New(&config.Config{Verify: config.Verify{
+		Registries: []config.VerifyRegistry{{Host: host, Insecure: true}},
+		Cosign:     config.VerifyCosign{Keys: []config.CosignKey{{Name: "release", Key: pub}}},
+	}})
+	e, _ := en.Enrich(context.Background(), event.Event{Registry: host, Repository: "team/app", Tag: "v1"})
+	if !strings.Contains(e.Details.BadgeText(), "unsigned") {
+		t.Fatalf("badge %q", e.Details.BadgeText())
 	}
 }

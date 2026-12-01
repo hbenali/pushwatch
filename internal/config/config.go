@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hbenali/pushwatch/internal/glob"
+	"github.com/hbenali/pushwatch/internal/sigverify"
 )
 
 // Config is the whole configuration file.
@@ -38,6 +39,26 @@ type Verify struct {
 	// a registry that is not listed, because the host in a webhook payload is
 	// attacker-influenced.
 	Registries []VerifyRegistry `yaml:"registries"`
+	// Cosign and Notation list what you trust. With either set, notifications
+	// say whether a signature was cryptographically VERIFIED, not just found.
+	Cosign   VerifyCosign   `yaml:"cosign"`
+	Notation VerifyNotation `yaml:"notation"`
+}
+
+// VerifyCosign lists trusted cosign public keys (PEM, cosign.pub format).
+type VerifyCosign struct {
+	Keys []CosignKey `yaml:"keys"`
+}
+
+// CosignKey is one trusted public key; Key is the PEM text (use ${file:...}).
+type CosignKey struct {
+	Name string `yaml:"name"`
+	Key  string `yaml:"key"`
+}
+
+// VerifyNotation lists trusted certificates (PEM, CA or self-signed signer).
+type VerifyNotation struct {
+	TrustedCerts []string `yaml:"trusted_certs"`
 }
 
 // VerifyRegistry gives pushwatch access to one registry for inspection.
@@ -230,6 +251,19 @@ func (c *Config) validate() error {
 		}
 		if (r.Username == "") != (r.Password == "") {
 			return fmt.Errorf("verify.registries[%d]: username and password go together", i)
+		}
+	}
+	for i, k := range c.Verify.Cosign.Keys {
+		if k.Name == "" {
+			return fmt.Errorf("verify.cosign.keys[%d]: name is required", i)
+		}
+		if _, err := sigverify.ParseKey(k.Name, k.Key); err != nil {
+			return fmt.Errorf("verify.cosign.keys[%d] (%s): %w", i, k.Name, err)
+		}
+	}
+	for i, pemText := range c.Verify.Notation.TrustedCerts {
+		if _, err := sigverify.ParseCerts(pemText); err != nil {
+			return fmt.Errorf("verify.notation.trusted_certs[%d]: %w", i, err)
 		}
 	}
 	if len(c.Poll.Targets) > maxPollTg {

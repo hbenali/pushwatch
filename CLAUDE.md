@@ -35,7 +35,8 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - **Never log or return webhook URLs** (they embed secrets): `notify.post` redacts them from errors.
 - **Email header injection**: subject goes through `oneLine` + Q-encoding; addresses are re-serialised via `net/mail`.
 - Registry:2 `notifications` env vars do not work for the endpoint list; use a config file when testing end to end.
-- **"signature found" is presence, not verification.** Do not reword the badge to "verified" unless cryptographic verification (cosign key or keyless) is actually implemented.
+- **"signature found (unverified)" is presence, not verification.** Only `internal/sigverify` may set `Verified`; it must stay fail-closed (anything it cannot verify is "not verified"). Cosign is interop-tested with the real cosign 2.5 (keyed `.sig` artifacts); **Notation is only tested with envelopes generated in `sigverify_test.go`, never against the `notation` CLI**: say so until that is done. Not implemented: keyless cosign, sigstore-bundle-only signatures, COSE, Notation trust policies/revocation.
+- A cosign signature belongs to a *digest*, not a tag: two tags of the same image share it. Verification also checks that the signed payload names the digest being verified (replay guard, tested).
 - Signatures are found via the OCI referrers API first (cosign v3 sigstore bundles, e.g. hbenali/frontail on Docker Hub), then the legacy `sha256-<hex>.sig` tag.
 - Image is distroless: no curl or shell, hence the `healthcheck` subcommand. Tags are fetched with the Go HTTP client, not skopeo or curl, to keep it that way.
 

@@ -7,5 +7,6 @@
 - **`environment variable X is not set`**: every `${X}` in the config must exist when pushwatch starts.
 - **Email fails with `unencrypted connection`**: SMTP credentials are refused over plain TCP to a remote host; use `tls: starttls` or `tls`.
 - **No "Verification" lines in a notification**: the registry is not on the allowlist (add it under `verify.registries`), `verify.enabled` is false, or the registry was unreachable (see the "inspection failed" log line; the push is still delivered). `pushwatch inspect IMAGE` shows what pushwatch sees.
-- **"signature found" but I need proof**: it only means a cosign artifact exists. Run `cosign verify` yourself.
+- **"signature found (unverified)" but I need proof**: configure `verify.cosign.keys` or `verify.notation.trusted_certs`, or run `pushwatch verify -key cosign.pub IMAGE`. Keyless cosign signatures (GitHub Actions identities) cannot be verified by pushwatch yet: use `cosign verify` with `--certificate-identity` / `--certificate-oidc-issuer`.
+- **`signature NOT verified`**: a signature exists but not from a key/certificate you trust, or it was made for a different digest. `pushwatch verify` prints the reason.
 - **Registry:2 config**: `notifications.endpoints` must be set in the YAML file; the list does not work through environment variables.

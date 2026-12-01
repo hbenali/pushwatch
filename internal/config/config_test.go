@@ -69,3 +69,16 @@ func TestVerifyConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyTrustConfigIsValidated(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	for _, bad := range []string{
+		"verify:\n  cosign: {keys: [{name: k, key: 'not a key'}]}\n",
+		"verify:\n  cosign: {keys: [{name: '', key: x}]}\n",
+		"verify:\n  notation: {trusted_certs: ['not a cert']}\n",
+	} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}

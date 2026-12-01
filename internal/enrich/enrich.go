@@ -5,11 +5,15 @@ package enrich
 
 import (
 	"context"
+	"crypto/x509"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hbenali/pushwatch/internal/config"
 	"github.com/hbenali/pushwatch/internal/event"
 	"github.com/hbenali/pushwatch/internal/registry"
+	"github.com/hbenali/pushwatch/internal/sigverify"
 )
 
 type access struct {
@@ -20,12 +24,14 @@ type access struct {
 // Enricher inspects images on an allowlist of registries.
 type Enricher struct {
 	hosts map[string]access
+	keys  []sigverify.Key
+	roots *x509.CertPool // nil when no Notation certificates are trusted
 }
 
 // New builds the allowlist from the configuration: docker.io, ghcr.io and
 // quay.io, every poll target, every webhook "registry", and verify.registries
 // (which also carry credentials).
-func New(cfg *config.Config) *Enricher {
+func New(cfg *config.Config) (*Enricher, error) {
 	h := map[string]access{
 		event.DockerHub: {}, "ghcr.io": {}, "quay.io": {},
 	}
@@ -41,7 +47,49 @@ func New(cfg *config.Config) *Enricher {
 	for _, r := range cfg.Verify.Registries {
 		h[event.Registry(r.Host)] = access{r.Username, r.Password, r.Insecure}
 	}
-	return &Enricher{hosts: h}
+	en := &Enricher{hosts: h}
+	for _, k := range cfg.Verify.Cosign.Keys {
+		key, err := sigverify.ParseKey(k.Name, k.Key)
+		if err != nil {
+			return nil, fmt.Errorf("cosign key %s: %w", k.Name, err)
+		}
+		en.keys = append(en.keys, key)
+	}
+	for _, pemText := range cfg.Verify.Notation.TrustedCerts {
+		if _, err := sigverify.ParseCerts(pemText); err != nil {
+			return nil, err
+		}
+		if en.roots == nil {
+			en.roots = x509.NewCertPool()
+		}
+		en.roots.AppendCertsFromPEM([]byte(pemText))
+	}
+	return en, nil
+}
+
+// Trusts reports whether any verification key or certificate is configured.
+func (en *Enricher) Trusts() bool { return len(en.keys) > 0 || en.roots != nil }
+
+// Client returns a registry client for an allowlisted registry.
+func (en *Enricher) Client(reg string) (*registry.Client, error) {
+	a, ok := en.hosts[reg]
+	if !ok {
+		return nil, fmt.Errorf("registry %s is not allowed: add it to verify.registries", reg)
+	}
+	return registry.New(reg, a.username, a.password, a.insecure), nil
+}
+
+// VerifyDigest cryptographically verifies the signatures of repo@digest with
+// the configured cosign keys and Notation certificates.
+func (en *Enricher) VerifyDigest(ctx context.Context, c *registry.Client, repo, digest string) []sigverify.Result {
+	var out []sigverify.Result
+	if len(en.keys) > 0 {
+		out = append(out, sigverify.Cosign(ctx, c, repo, digest, en.keys))
+	}
+	if en.roots != nil {
+		out = append(out, sigverify.Notation(ctx, c, repo, digest, en.roots, time.Now()))
+	}
+	return out
 }
 
 // Allowed reports whether the registry may be contacted.
@@ -93,6 +141,18 @@ func (en *Enricher) Enrich(ctx context.Context, e event.Event) (event.Event, err
 			sub = m.Digest
 		}
 		en.signatures(ctx, c, e.Repository, sub, d)
+		if en.Trusts() {
+			d.Checked = true
+			for _, r := range en.VerifyDigest(ctx, c, e.Repository, sub) {
+				d.Signed = d.Signed || r.Found
+				if r.Verified && !d.Verified {
+					d.Verified, d.VerifiedBy = true, r.Method+" "+r.Signer
+					if r.Method == "cosign" {
+						d.VerifiedBy = "cosign key " + r.Signer
+					}
+				}
+			}
+		}
 	}
 	e.Details = d
 	return e, nil

@@ -59,11 +59,43 @@ Verification: attestations found, multi-arch
 | Badge | Meaning |
 | --- | --- |
 | `Docker Official Image` | the image lives under `docker.io/library/` |
-| `signature found` | a cosign signature artifact (sigstore bundle, referrer, or `sha256-<digest>.sig` tag) exists for the pushed digest |
+| `signature found (unverified)` | a signature artifact (cosign tag or sigstore bundle, Notation referrer) exists for the pushed digest, but no trusted key or certificate is configured to check it |
+| `signature VERIFIED (cosign key release)` | the signature verified cryptographically against a key or certificate **you** configured (see below) |
+| `signature NOT verified` | a signature exists but none of your trusted keys/certificates validates it (wrong key, tampered, or made for another digest) |
+| `unsigned` | you configured trusted keys/certificates and the image has no signature at all |
 | `attestations found` | provenance/SBOM attestations are attached (buildx attestation manifests, in-toto/SPDX/CycloneDX referrers, or a `.att` tag) |
 | `multi-arch` | the tag is an index with more than one platform; each platform digest is listed |
 
-**`signature found` means the artifact exists, not that it was verified.** pushwatch does not check the signature, the signer's identity or the transparency log: verify with `cosign verify` before trusting an image. Docker Hub's *Verified Publisher* and *Sponsored OSS* badges are not exposed by a stable API and are not shown.
+Docker Hub's *Verified Publisher* and *Sponsored OSS* badges are not exposed by a stable API and are not shown.
+
+### Cryptographic verification (cosign, Notation)
+
+`signature found (unverified)` only says an artifact exists. To have pushwatch check signatures, tell it what you trust:
+
+```yaml
+verify:
+  cosign:
+    keys:                                  # cosign.pub files; any one may match
+      - {name: release, key: "${file:/keys/cosign.pub}"}
+  notation:
+    trusted_certs: ["${file:/certs/ca.pem}"]   # CA or self-signed signer certificate(s), PEM
+```
+
+Notifications then say `signature VERIFIED (cosign key release)`, `signature NOT verified` or `unsigned`. By hand, from the command line (exit status 0 only when a signature verified):
+
+```sh
+pushwatch verify -key cosign.pub ghcr.io/me/app:1.2.3
+pushwatch verify -cert ca.pem   registry.example.com/team/app@sha256:...
+```
+
+What is checked:
+
+| | Supported | Not supported |
+| --- | --- | --- |
+| **cosign** | key-pair signatures stored as the classic `sha256-<digest>.sig` artifact (ECDSA, RSA, Ed25519 public keys). The payload must name the pushed digest, so a signature cannot be replayed onto another image. Tested against the real `cosign` 2.5 | keyless signing (Fulcio certificates, Rekor transparency log), signatures stored only as sigstore bundles; use `cosign verify` for those |
+| **Notation** | JWS signatures (ES256/384/512, PS256/384/512) found through the OCI referrers API or the tag fallback; the certificate chain must lead to one of your `trusted_certs` and the payload must name the digest | COSE envelopes, trust-policy scopes and identities, revocation (CRL/OCSP), timestamp countersignatures. **Not yet tested against the `notation` CLI**, only against envelopes generated in the test suite |
+
+A signature that pushwatch cannot verify is reported as not verified, never as verified.
 
 Only registries on an allowlist are contacted (`docker.io`, `ghcr.io`, `quay.io`, every poll target and webhook `registry`, plus `verify.registries`), because the registry host in a webhook payload is attacker-influenced. Inspection runs off the request path with a 20 s limit; if it fails the notification is sent without the extra lines. Turn it off with `verify.enabled: false`. Try it from the command line:
 
@@ -106,7 +138,7 @@ Missing a channel (Telegram, ntfy, Teams, ...)? The `webhook` notifier covers mo
 | `GET /metrics` | Prometheus counters (`pushwatch_events_total`, `pushwatch_notifications_total`); needs `api_token` if set |
 | `GET /api/events` | last 100 events and delivery results; only exists if `api_token` is set |
 
-Commands: `serve` (default), `check` (validate config), `test [NOTIFIER...]`, `inspect IMAGE[:TAG]`, `healthcheck`, `version`.
+Commands: `serve` (default), `check` (validate config), `test [NOTIFIER...]`, `inspect IMAGE[:TAG]`, `verify IMAGE[:TAG]`, `healthcheck`, `version`.
 
 ## Security
 

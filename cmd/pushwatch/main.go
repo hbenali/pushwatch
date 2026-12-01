@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,8 @@ Usage:
   pushwatch test [-config FILE] [NOTIFIER...]   send a sample event
   pushwatch healthcheck [-config FILE]          probe /healthz (for Docker)
   pushwatch inspect [-config FILE] IMAGE[:TAG]  show platforms and verification badges
+  pushwatch verify [-config FILE] [-key cosign.pub]... [-cert ca.pem]... IMAGE[:TAG|@DIGEST]
+                                     verify cosign / Notation signatures; exit 0 only if one verifies
   pushwatch version
 `
 
@@ -54,6 +57,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		def = "/etc/pushwatch/config.yaml"
 	}
 	path := fs.String("config", def, "configuration file (env PUSHWATCH_CONFIG)")
+	var keyFiles, certFiles multiFlag
+	fs.Var(&keyFiles, "key", "verify: cosign public key file (repeatable)")
+	fs.Var(&certFiles, "cert", "verify: trusted certificate file for Notation (repeatable)")
 	switch cmd {
 	case "version":
 		_, _ = fmt.Fprintf(stdout, "pushwatch %s (commit %s)\n", version, commit)
@@ -66,7 +72,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg, err := config.Load(*path)
-	if err != nil && cmd == "inspect" && errors.Is(err, os.ErrNotExist) {
+	if err != nil && (cmd == "inspect" || cmd == "verify") && errors.Is(err, os.ErrNotExist) {
 		cfg, err = &config.Config{}, nil // inspect works without a config file
 	}
 	if err != nil {
@@ -84,6 +90,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = sendTest(cfg, fs.Args(), stdout)
 	case "inspect":
 		err = inspect(cfg, fs.Args(), stdout)
+	case "verify":
+		var ok bool
+		if ok, err = verify(cfg, keyFiles, certFiles, fs.Args(), stdout); err == nil && !ok {
+			return 1
+		}
 	case "healthcheck":
 		err = healthcheck(cfg)
 	default:
@@ -121,7 +132,11 @@ func serve(cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	if cfg.Verify.Active() {
-		rt.SetEnricher(enrich.New(cfg).Enrich)
+		en, err := enrich.New(cfg)
+		if err != nil {
+			return err
+		}
+		rt.SetEnricher(en.Enrich)
 	}
 	st, err := state.Open(cfg.StateFile)
 	if err != nil {
@@ -218,7 +233,10 @@ func inspect(cfg *config.Config, args []string, out io.Writer) error {
 		tag = "latest"
 	}
 	reg, repo, _ := strings.Cut(img, "/")
-	en := enrich.New(cfg)
+	en, err := enrich.New(cfg)
+	if err != nil {
+		return err
+	}
 	if !en.Allowed(reg) {
 		return fmt.Errorf("registry %s is not allowed: add it to verify.registries", reg)
 	}
@@ -243,4 +261,79 @@ func orNone(s string) string {
 		return "none"
 	}
 	return s
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// verify checks the signatures of one image with the keys/certificates from
+// the config plus -key / -cert files. It returns true only if a signature
+// verified cryptographically.
+func verify(cfg *config.Config, keyFiles, certFiles []string, args []string, out io.Writer) (bool, error) {
+	if len(args) != 1 {
+		return false, errors.New("usage: pushwatch verify [-key cosign.pub]... [-cert ca.pem]... IMAGE[:TAG|@DIGEST]")
+	}
+	for i, f := range keyFiles {
+		b, err := os.ReadFile(f) // #nosec G304 -- operator-supplied path
+		if err != nil {
+			return false, err
+		}
+		cfg.Verify.Cosign.Keys = append(cfg.Verify.Cosign.Keys, config.CosignKey{Name: fmt.Sprintf("%s#%d", filepath.Base(f), i), Key: string(b)})
+	}
+	for _, f := range certFiles {
+		b, err := os.ReadFile(f) // #nosec G304 -- operator-supplied path
+		if err != nil {
+			return false, err
+		}
+		cfg.Verify.Notation.TrustedCerts = append(cfg.Verify.Notation.TrustedCerts, string(b))
+	}
+	en, err := enrich.New(cfg)
+	if err != nil {
+		return false, err
+	}
+	if !en.Trusts() {
+		return false, errors.New("nothing to verify against: pass -key cosign.pub and/or -cert ca.pem, or set verify.cosign / verify.notation in the config")
+	}
+	ref := args[0]
+	digest := ""
+	if i := strings.IndexByte(ref, '@'); i >= 0 {
+		digest = ref[i+1:]
+	}
+	img, tag := event.SplitRef(ref)
+	reg, repo, _ := strings.Cut(img, "/")
+	c, err := en.Client(reg)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if digest == "" {
+		if tag == "" {
+			tag = "latest"
+		}
+		m, err := c.GetManifest(ctx, repo, tag)
+		if err != nil {
+			return false, err
+		}
+		digest = m.Digest
+	}
+	_, _ = fmt.Fprintf(out, "%s/%s@%s\n", reg, repo, digest)
+	ok := false
+	for _, r := range en.VerifyDigest(ctx, c, repo, digest) {
+		switch {
+		case r.Verified:
+			ok = true
+			_, _ = fmt.Fprintf(out, "  %-9s VERIFIED by %s\n", r.Method, r.Signer)
+		case r.Found:
+			_, _ = fmt.Fprintf(out, "  %-9s signature found but NOT verified: %s\n", r.Method, r.Detail)
+		default:
+			_, _ = fmt.Fprintf(out, "  %-9s no signature (%s)\n", r.Method, r.Detail)
+		}
+	}
+	if !ok {
+		_, _ = fmt.Fprintln(out, "result: NOT verified")
+	}
+	return ok, nil
 }

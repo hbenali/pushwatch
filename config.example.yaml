@@ -62,6 +62,16 @@ verify:
       password: "${REGISTRY_PASSWORD}"
       # insecure: true               # plain HTTP
 
+# Cryptographic signature verification: say what you trust, and notifications
+# report "signature VERIFIED / NOT verified / unsigned" instead of just "found".
+# Also usable by hand: pushwatch verify -key cosign.pub IMAGE
+# verify:
+#   cosign:
+#     keys:
+#       - {name: release, key: "${file:/keys/cosign.pub}"}
+#   notation:
+#     trusted_certs: ["${file:/certs/ca.pem}"]
+
 # Registries without webhooks (or public images you don't own): poll the v2 API.
 poll:
   interval: 5m                       # minimum 30s

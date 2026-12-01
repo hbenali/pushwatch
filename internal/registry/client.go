@@ -5,6 +5,8 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,6 +225,7 @@ func (c *Client) Digest(ctx context.Context, repo, tag string) (string, error) {
 type Descriptor struct {
 	MediaType    string            `json:"mediaType"`
 	Digest       string            `json:"digest"`
+	Size         int64             `json:"size"`
 	ArtifactType string            `json:"artifactType"`
 	Annotations  map[string]string `json:"annotations"`
 	Platform     *struct {
@@ -237,6 +240,7 @@ type Manifest struct {
 	MediaType string       `json:"mediaType"`
 	Digest    string       `json:"-"` // from the Docker-Content-Digest header
 	Manifests []Descriptor `json:"manifests"`
+	Layers    []Descriptor `json:"layers"`
 }
 
 // IsIndex reports whether the manifest is a multi-platform index.
@@ -302,4 +306,47 @@ func (c *Client) Referrers(ctx context.Context, repo, digest string) ([]Descript
 		return nil, fmt.Errorf("referrers: %w", err)
 	}
 	return idx.Manifests, nil
+}
+
+// GetBlob downloads a blob and checks it against its sha256 digest. limit
+// bounds the size; larger blobs are an error.
+func (c *Client) GetBlob(ctx context.Context, repo, digest string, limit int64) ([]byte, error) {
+	want, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(want) != 64 {
+		return nil, fmt.Errorf("blob %q: only sha256 digests are supported", digest)
+	}
+	resp, err := c.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+digest, repo, "application/octet-stream")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("blob %s: HTTP %d", digest, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("blob %s: larger than %d bytes", digest, limit)
+	}
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != want {
+		return nil, fmt.Errorf("blob %s: content does not match its digest", digest)
+	}
+	return b, nil
+}
+
+// ReferrersOrFallback lists referrers through the OCI referrers API and, when
+// the registry has none, through the tag schema fallback
+// (an index tagged "sha256-<hex>").
+func (c *Client) ReferrersOrFallback(ctx context.Context, repo, digest string) ([]Descriptor, error) {
+	refs, err := c.Referrers(ctx, repo, digest)
+	if err != nil || refs != nil {
+		return refs, err
+	}
+	m, err := c.GetManifest(ctx, repo, strings.Replace(digest, ":", "-", 1))
+	if err != nil {
+		return nil, nil // no fallback index either: nothing refers to this digest
+	}
+	return m.Manifests, nil
 }
