@@ -1,3 +1,5 @@
+// Package poll watches registries that cannot send webhooks by listing tags
+// and comparing manifest digests with the last ones seen.
 package poll
 
 import (
@@ -9,6 +11,7 @@ import (
 	"github.com/hbenali/pushwatch/internal/config"
 	"github.com/hbenali/pushwatch/internal/event"
 	"github.com/hbenali/pushwatch/internal/glob"
+	"github.com/hbenali/pushwatch/internal/registry"
 	"github.com/hbenali/pushwatch/internal/state"
 )
 
@@ -79,14 +82,14 @@ func (p *Poller) Once(ctx context.Context) {
 }
 
 func (p *Poller) check(ctx context.Context, t target) {
-	c := newClient(t.registry, t.cfg.Username, t.cfg.Password, t.cfg.Insecure)
-	tags, err := c.tags(ctx, t.repo)
+	c := registry.New(t.registry, t.cfg.Username, t.cfg.Password, t.cfg.Insecure)
+	tags, err := c.Tags(ctx, t.repo)
 	// Tags are announced only once the repository has been baselined, so a
 	// restart does not announce every existing tag but a tag created later
 	// (even in a repository that did not exist at startup) is.
 	baseKey := "baseline:" + t.registry + "/" + t.repo
 	_, baselined := p.store.Get(baseKey)
-	if errors.Is(err, errNotFound) {
+	if errors.Is(err, registry.ErrNotFound) {
 		p.store.Set(baseKey, "1")
 		return
 	}
@@ -104,7 +107,7 @@ func (p *Poller) check(ctx context.Context, t target) {
 			p.log.Warn("poll: too many matching tags, ignoring the rest", "image", t.registry+"/"+t.repo, "max", maxTagsPerTarget)
 			return
 		}
-		d, err := c.digest(ctx, t.repo, tag)
+		d, err := c.Digest(ctx, t.repo, tag)
 		if err != nil {
 			p.log.Warn("poll: reading digest failed", "image", t.registry+"/"+t.repo, "tag", tag, "error", err)
 			continue

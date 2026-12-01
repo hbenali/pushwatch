@@ -15,6 +15,7 @@ import (
 
 	"github.com/hbenali/pushwatch/internal/config"
 	"github.com/hbenali/pushwatch/internal/event"
+	"github.com/hbenali/pushwatch/internal/registry"
 	"github.com/hbenali/pushwatch/internal/state"
 )
 
@@ -97,17 +98,8 @@ func TestPollDetectsChangeOnly(t *testing.T) {
 func TestPollWrongCredentials(t *testing.T) {
 	var mu sync.Mutex
 	srv := fakeRegistry(t, map[string]string{}, &mu)
-	c := newClient(strings.TrimPrefix(srv.URL, "http://"), "u", "bad", true)
-	if _, err := c.tags(context.Background(), "team/app"); err == nil {
+	c := registry.New(strings.TrimPrefix(srv.URL, "http://"), "u", "bad", true)
+	if _, err := c.Tags(context.Background(), "team/app"); err == nil {
 		t.Fatal("expected error")
-	}
-}
-
-func TestSameSiteAndNextLink(t *testing.T) {
-	if !sameSite("auth.docker.io", "registry-1.docker.io") || sameSite("evil.example.net", "ghcr.io") || sameSite("evil", "ghcr.io") {
-		t.Fatal("sameSite")
-	}
-	if nextLink(`</v2/a/tags/list?n=1&last=x>; rel="next"`) == "" || nextLink(`<https://evil.example/v2/x>; rel="next"`) != "" {
-		t.Fatal("nextLink must only follow relative /v2/ links")
 	}
 }

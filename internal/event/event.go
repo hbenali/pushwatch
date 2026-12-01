@@ -20,7 +20,63 @@ type Event struct {
 	Actor      string    `json:"actor,omitempty"`
 	PushedAt   time.Time `json:"pushed_at"`
 	URL        string    `json:"url,omitempty"`
+	// Details is filled in by the verification step when the registry could be
+	// inspected; nil otherwise.
+	Details *Details `json:"details,omitempty"`
 }
+
+// Platform is one entry of a multi-arch image index.
+type Platform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
+	Digest       string `json:"digest"`
+}
+
+// Name is "os/arch[/variant]".
+func (p Platform) Name() string {
+	n := p.OS + "/" + p.Architecture
+	if p.Variant != "" {
+		n += "/" + p.Variant
+	}
+	return n
+}
+
+// Details is what pushwatch learned by inspecting the pushed image.
+type Details struct {
+	Official  bool       `json:"official"` // Docker Official Image (docker.io/library/*)
+	MultiArch bool       `json:"multi_arch"`
+	Platforms []Platform `json:"platforms,omitempty"`
+	// Signed: a cosign signature artifact exists for the digest. Presence only:
+	// the signature is NOT cryptographically verified.
+	Signed bool `json:"signed"`
+	// Attested: provenance/SBOM attestations are attached (buildx or cosign).
+	Attested bool `json:"attested"`
+}
+
+// Badges lists the verification badges that apply, for notification text.
+func (d *Details) Badges() []string {
+	if d == nil {
+		return nil
+	}
+	var b []string
+	if d.Official {
+		b = append(b, "Docker Official Image")
+	}
+	if d.Signed {
+		b = append(b, "signature found")
+	}
+	if d.Attested {
+		b = append(b, "attestations found")
+	}
+	if d.MultiArch {
+		b = append(b, "multi-arch")
+	}
+	return b
+}
+
+// BadgeText is Badges joined for templates.
+func (d *Details) BadgeText() string { return strings.Join(d.Badges(), ", ") }
 
 // Image is "registry/repository" without the tag.
 func (e Event) Image() string { return e.Registry + "/" + e.Repository }

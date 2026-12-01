@@ -59,6 +59,8 @@ type Router struct {
 	log       *slog.Logger
 	m         *metrics.Registry
 	backoff   []time.Duration
+	enrich    func(context.Context, event.Event) (event.Event, error)
+	enrichSem chan struct{}
 
 	mu      sync.Mutex
 	seen    map[string]time.Time
@@ -90,6 +92,15 @@ func New(cfg *config.Config, notifiers map[string]notify.Notifier, m *metrics.Re
 	m.Describe("pushwatch_events_total", "Push events received, by source and outcome.")
 	m.Describe("pushwatch_notifications_total", "Notification deliveries, by notifier and result.")
 	return r, nil
+}
+
+// SetEnricher makes the router inspect each matched event before delivery
+// (per-platform digests, verification badges). Inspection is bounded: it runs
+// off the request path, at most 16 at a time, 20 s each; an event that cannot
+// be inspected is delivered without details.
+func (r *Router) SetEnricher(f func(context.Context, event.Event) (event.Event, error)) {
+	r.enrich = f
+	r.enrichSem = make(chan struct{}, 16)
 }
 
 // Submit routes one event and returns the names of the matching
@@ -140,6 +151,33 @@ func (r *Router) Submit(e event.Event) []string {
 		ns = append(ns, n)
 	}
 	sort.Strings(ns)
+	if r.enrich != nil {
+		select {
+		case r.enrichSem <- struct{}{}:
+			go func() {
+				defer func() { <-r.enrichSem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				if e2, err := r.enrich(ctx, e); err != nil {
+					r.log.Warn("inspection failed, delivering without details", "ref", oneLine(e.Ref()), "error", oneLine(err.Error()))
+				} else {
+					e = e2
+					r.mu.Lock()
+					rec.Event = e2
+					r.mu.Unlock()
+				}
+				r.enqueue(rec, e, ns)
+			}()
+			return names
+		default:
+			r.log.Warn("too many inspections in flight, delivering without details", "ref", oneLine(e.Ref()))
+		}
+	}
+	r.enqueue(rec, e, ns)
+	return names
+}
+
+func (r *Router) enqueue(rec *Record, e event.Event, ns []string) {
 	for _, n := range ns {
 		select {
 		case r.queue <- job{rec: rec, event: e, notifier: n}:
@@ -147,7 +185,6 @@ func (r *Router) Submit(e event.Event) []string {
 			r.finish(rec, n, errQueueFull)
 		}
 	}
-	return names
 }
 
 // oneLine removes line breaks so registry-controlled text cannot forge log lines.

@@ -22,6 +22,8 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - `internal/server`: `POST /hook/{name}` (auth, 1 MiB cap), `/healthz`, `/metrics`, `/api/events`.
 - `internal/router`: subscription matching, de-dupe (15 min), worker pool, retries, history ring.
 - `internal/notify`: `Notifier` implementations (slack, discord, webhook, email).
+- `internal/registry`: read-only registry v2 client (token challenge, tags, manifests, referrers); shared by `poll` and `enrich`.
+- `internal/enrich`: inspects a pushed image (`event.Details`: platform digests, official/signature/attestation badges). Allowlist-only: **never contact a registry host that came from a webhook payload without checking `Allowed`** (SSRF); `TestEnrichNeverContactsUnlistedRegistry` guards it.
 - `internal/poll`: registry v2 client (token auth) and the baselining poller; `internal/state`: JSON digest store.
 
 ## Conventions and gotchas
@@ -33,6 +35,8 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - **Never log or return webhook URLs** (they embed secrets): `notify.post` redacts them from errors.
 - **Email header injection**: subject goes through `oneLine` + Q-encoding; addresses are re-serialised via `net/mail`.
 - Registry:2 `notifications` env vars do not work for the endpoint list; use a config file when testing end to end.
+- **"signature found" is presence, not verification.** Do not reword the badge to "verified" unless cryptographic verification (cosign key or keyless) is actually implemented.
+- Signatures are found via the OCI referrers API first (cosign v3 sigstore bundles, e.g. hbenali/frontail on Docker Hub), then the legacy `sha256-<hex>.sig` tag.
 - Image is distroless: no curl or shell, hence the `healthcheck` subcommand. Tags are fetched with the Go HTTP client, not skopeo or curl, to keep it that way.
 
 - **Security tests fail without the fix.** Every auth/injection/resource-limit fix ships with a regression test that was seen failing first.

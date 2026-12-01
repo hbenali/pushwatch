@@ -49,6 +49,19 @@ subscriptions:
     images: ["library/alpine", "nginx"]
     notify: [team-discord]
 
+# Image inspection: notifications list the per-platform digests of multi-arch
+# images and verification badges (Docker Official Image, cosign signature found,
+# provenance/SBOM attestations found). Only registries on an allowlist are
+# contacted (docker.io, ghcr.io, quay.io, every poll target and webhook
+# "registry", and the ones below), because the host in a webhook is untrusted.
+verify:
+  enabled: true                      # default true; false = no registry lookups on push
+  registries:                        # extra registries (and credentials for private ones)
+    - host: registry.example.com
+      username: "${REGISTRY_USER}"
+      password: "${REGISTRY_PASSWORD}"
+      # insecure: true               # plain HTTP
+
 # Registries without webhooks (or public images you don't own): poll the v2 API.
 poll:
   interval: 5m                       # minimum 30s

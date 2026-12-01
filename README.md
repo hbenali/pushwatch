@@ -44,6 +44,35 @@ Or build and run locally: `go build ./cmd/pushwatch && ./pushwatch serve -config
 
 A push seen twice (webhook retry, webhook plus poller) notifies once (same image, tag and digest within 15 minutes).
 
+## Multi-arch digests and verification badges
+
+For every matching push, pushwatch inspects the image on its registry (the manifest, the OCI referrers API and cosign's tag convention) and adds this to the notification:
+
+```
+New push: ghcr.io/hbenali/pushwatch:0.1.0
+Digest: sha256:4d8c5a87...
+Verification: attestations found, multi-arch
+  linux/amd64  sha256:adbc0920...
+  linux/arm64  sha256:d5252939...
+```
+
+| Badge | Meaning |
+| --- | --- |
+| `Docker Official Image` | the image lives under `docker.io/library/` |
+| `signature found` | a cosign signature artifact (sigstore bundle, referrer, or `sha256-<digest>.sig` tag) exists for the pushed digest |
+| `attestations found` | provenance/SBOM attestations are attached (buildx attestation manifests, in-toto/SPDX/CycloneDX referrers, or a `.att` tag) |
+| `multi-arch` | the tag is an index with more than one platform; each platform digest is listed |
+
+**`signature found` means the artifact exists, not that it was verified.** pushwatch does not check the signature, the signer's identity or the transparency log: verify with `cosign verify` before trusting an image. Docker Hub's *Verified Publisher* and *Sponsored OSS* badges are not exposed by a stable API and are not shown.
+
+Only registries on an allowlist are contacted (`docker.io`, `ghcr.io`, `quay.io`, every poll target and webhook `registry`, plus `verify.registries`), because the registry host in a webhook payload is attacker-influenced. Inspection runs off the request path with a 20 s limit; if it fails the notification is sent without the extra lines. Turn it off with `verify.enabled: false`. Try it from the command line:
+
+```sh
+pushwatch inspect nginx:latest        # works without a config file for docker.io, ghcr.io, quay.io
+```
+
+The webhook notifier's JSON body carries the same data under `details`.
+
 ## Subscriptions
 
 ```yaml
@@ -77,7 +106,7 @@ Missing a channel (Telegram, ntfy, Teams, ...)? The `webhook` notifier covers mo
 | `GET /metrics` | Prometheus counters (`pushwatch_events_total`, `pushwatch_notifications_total`); needs `api_token` if set |
 | `GET /api/events` | last 100 events and delivery results; only exists if `api_token` is set |
 
-Commands: `serve` (default), `check` (validate config), `test [NOTIFIER...]`, `healthcheck`, `version`.
+Commands: `serve` (default), `check` (validate config), `test [NOTIFIER...]`, `inspect IMAGE[:TAG]`, `healthcheck`, `version`.
 
 ## Security
 

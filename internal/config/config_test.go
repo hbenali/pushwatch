@@ -50,3 +50,22 @@ func TestParseRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyConfig(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	c, err := Parse([]byte(base + "verify:\n  enabled: false\n  registries:\n    - {host: reg.example.com, username: u, password: p}\n"))
+	if err != nil || c.Verify.Active() || len(c.Verify.Registries) != 1 {
+		t.Fatalf("%v %+v", err, c.Verify)
+	}
+	if c, _ = Parse([]byte(base)); !c.Verify.Active() {
+		t.Fatal("verify defaults to on")
+	}
+	for _, bad := range []string{
+		"verify:\n  registries: [{host: ''}]\n",
+		"verify:\n  registries: [{host: a, username: u}]\n",
+	} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}

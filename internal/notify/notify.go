@@ -27,7 +27,9 @@ type Notifier interface {
 // DefaultTemplate is the message body when a notifier sets no template.
 const DefaultTemplate = `New push: {{.Ref}}
 {{if .Digest}}Digest: {{.Digest}}
-{{end}}{{if .Actor}}Pushed by: {{.Actor}}
+{{end}}{{with .Details}}{{if .BadgeText}}Verification: {{.BadgeText}}
+{{end}}{{range .Platforms}}  {{.Name}}  {{.Digest}}
+{{end}}{{end}}{{if .Actor}}Pushed by: {{.Actor}}
 {{end}}Time: {{.PushedAt.Format "2006-01-02 15:04:05 MST"}}
 Source: {{.Source}}{{if .URL}}
 {{.URL}}{{end}}`

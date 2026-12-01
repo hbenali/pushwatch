@@ -26,7 +26,30 @@ type Config struct {
 	Webhooks      []Webhook           `yaml:"webhooks"`
 	Subscriptions []Subscription      `yaml:"subscriptions"`
 	Poll          Poll                `yaml:"poll"`
+	Verify        Verify              `yaml:"verify"`
 }
+
+// Verify configures the image inspection added to notifications: per-platform
+// digests of multi-arch images and verification badges.
+type Verify struct {
+	Enabled *bool `yaml:"enabled"` // default true
+	// Registries are inspected in addition to docker.io, ghcr.io, quay.io,
+	// every poll target and every webhook "registry". Pushwatch never contacts
+	// a registry that is not listed, because the host in a webhook payload is
+	// attacker-influenced.
+	Registries []VerifyRegistry `yaml:"registries"`
+}
+
+// VerifyRegistry gives pushwatch access to one registry for inspection.
+type VerifyRegistry struct {
+	Host     string `yaml:"host"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	Insecure bool   `yaml:"insecure"` // plain HTTP
+}
+
+// Active reports whether inspection is on.
+func (v Verify) Active() bool { return v.Enabled == nil || *v.Enabled }
 
 // Notifier configures one delivery channel. Which fields apply depends on Type.
 type Notifier struct {
@@ -199,6 +222,14 @@ func (c *Config) validate() error {
 		}
 		if _, err := glob.Compile(append(append([]string{}, s.Images...), s.Tags...)); err != nil {
 			return fmt.Errorf("subscription %q: %w", s.Name, err)
+		}
+	}
+	for i, r := range c.Verify.Registries {
+		if r.Host == "" {
+			return fmt.Errorf("verify.registries[%d]: host is required", i)
+		}
+		if (r.Username == "") != (r.Password == "") {
+			return fmt.Errorf("verify.registries[%d]: username and password go together", i)
 		}
 	}
 	if len(c.Poll.Targets) > maxPollTg {

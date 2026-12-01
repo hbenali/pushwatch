@@ -1,7 +1,7 @@
-// Package poll watches registries that cannot send webhooks by asking the
-// registry v2 HTTP API (the same calls as curl against /v2/<repo>/tags/list
-// and HEAD /v2/<repo>/manifests/<tag>) and reporting digest changes.
-package poll
+// Package registry is a small read-only client for the registry v2 HTTP API
+// (the same calls as curl against /v2/<repo>/tags/list, /manifests/<ref> and
+// /referrers/<digest>), including the bearer-token challenge.
+package registry
 
 import (
 	"context"
@@ -22,12 +22,13 @@ import (
 const manifestAccept = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, " +
 	"application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
 
-// errNotFound means the repository does not exist (yet).
-var errNotFound = errors.New("repository not found")
+// ErrNotFound means the repository does not exist (yet).
+var ErrNotFound = errors.New("repository not found")
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-type client struct {
+// Client talks to one registry. It is not safe for concurrent use.
+type Client struct {
 	http     *http.Client
 	scheme   string
 	host     string // host used for requests
@@ -36,7 +37,9 @@ type client struct {
 	tokens   map[string]string // scope -> bearer token (one poll cycle)
 }
 
-func newClient(registry, user, pass string, insecure bool) *client {
+// New returns a client for a canonical registry host ("docker.io" maps to
+// registry-1.docker.io). insecure selects plain HTTP.
+func New(registry, user, pass string, insecure bool) *Client {
 	host := registry
 	if registry == event.DockerHub {
 		host = "registry-1.docker.io"
@@ -45,7 +48,7 @@ func newClient(registry, user, pass string, insecure bool) *client {
 	if insecure {
 		scheme = "http"
 	}
-	return &client{
+	return &Client{
 		http:   &http.Client{Timeout: 30 * time.Second},
 		scheme: scheme, host: host, username: user, password: pass,
 		tokens: map[string]string{},
@@ -53,14 +56,14 @@ func newClient(registry, user, pass string, insecure bool) *client {
 }
 
 // do performs a GET/HEAD against the registry, answering one auth challenge.
-func (c *client) do(ctx context.Context, method, path, repo string) (*http.Response, error) {
+func (c *Client) do(ctx context.Context, method, path, repo, accept string) (*http.Response, error) {
 	scope := "repository:" + repo + ":pull"
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, c.scheme+"://"+c.host+path, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Accept", manifestAccept)
+		req.Header.Set("Accept", accept)
 		req.Header.Set("User-Agent", "pushwatch")
 		if t := c.tokens[scope]; t != "" {
 			req.Header.Set("Authorization", "Bearer "+t)
@@ -88,7 +91,7 @@ func (c *client) do(ctx context.Context, method, path, repo string) (*http.Respo
 	return nil, errors.New("unreachable")
 }
 
-func (c *client) fetchToken(ctx context.Context, challenge, scope string) (string, error) {
+func (c *Client) fetchToken(ctx context.Context, challenge, scope string) (string, error) {
 	p := map[string]string{}
 	for _, m := range challengeRe.FindAllStringSubmatch(challenge, -1) {
 		p[strings.ToLower(m[1])] = m[2]
@@ -156,12 +159,12 @@ func sameSite(a, b string) bool {
 	return strings.Contains(a, ".") && last2(a) == last2(b)
 }
 
-// tags lists a repository's tags (follows pagination, capped).
-func (c *client) tags(ctx context.Context, repo string) ([]string, error) {
+// Tags lists a repository's tags (follows pagination, capped).
+func (c *Client) Tags(ctx context.Context, repo string) ([]string, error) {
 	var all []string
 	path := "/v2/" + repo + "/tags/list?n=1000"
 	for page := 0; page < 20 && path != ""; page++ {
-		resp, err := c.do(ctx, http.MethodGet, path, repo)
+		resp, err := c.do(ctx, http.MethodGet, path, repo, "application/json")
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +174,7 @@ func (c *client) tags(ctx context.Context, repo string) ([]string, error) {
 		err = func() error {
 			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode == http.StatusNotFound {
-				return errNotFound
+				return ErrNotFound
 			}
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("list tags: HTTP %d", resp.StatusCode)
@@ -199,9 +202,9 @@ func nextLink(h string) string {
 	return m[1]
 }
 
-// digest returns the manifest digest a tag points at (HEAD request).
-func (c *client) digest(ctx context.Context, repo, tag string) (string, error) {
-	resp, err := c.do(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag), repo)
+// Digest returns the manifest digest a tag points at (HEAD request).
+func (c *Client) Digest(ctx context.Context, repo, tag string) (string, error) {
+	resp, err := c.do(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag), repo, manifestAccept)
 	if err != nil {
 		return "", err
 	}
@@ -214,4 +217,89 @@ func (c *client) digest(ctx context.Context, repo, tag string) (string, error) {
 		return "", fmt.Errorf("manifest %s: no Docker-Content-Digest header", tag)
 	}
 	return d, nil
+}
+
+// Descriptor is one entry of an image index.
+type Descriptor struct {
+	MediaType    string            `json:"mediaType"`
+	Digest       string            `json:"digest"`
+	ArtifactType string            `json:"artifactType"`
+	Annotations  map[string]string `json:"annotations"`
+	Platform     *struct {
+		OS           string `json:"os"`
+		Architecture string `json:"architecture"`
+		Variant      string `json:"variant"`
+	} `json:"platform"`
+}
+
+// Manifest is the part of a manifest or index that pushwatch reads.
+type Manifest struct {
+	MediaType string       `json:"mediaType"`
+	Digest    string       `json:"-"` // from the Docker-Content-Digest header
+	Manifests []Descriptor `json:"manifests"`
+}
+
+// IsIndex reports whether the manifest is a multi-platform index.
+func (m Manifest) IsIndex() bool {
+	return strings.Contains(m.MediaType, "index") || strings.Contains(m.MediaType, "manifest.list") || len(m.Manifests) > 0
+}
+
+// GetManifest fetches a manifest or index by tag or digest.
+func (c *Client) GetManifest(ctx context.Context, repo, ref string) (*Manifest, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/v2/"+repo+"/manifests/"+url.PathEscape(ref), repo, manifestAccept)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("manifest %s: HTTP %d", ref, resp.StatusCode)
+	}
+	var m Manifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("manifest %s: %w", ref, err)
+	}
+	if m.MediaType == "" {
+		m.MediaType = resp.Header.Get("Content-Type")
+	}
+	m.Digest = resp.Header.Get("Docker-Content-Digest")
+	return &m, nil
+}
+
+// TagExists reports whether a tag exists (HEAD request).
+func (c *Client) TagExists(ctx context.Context, repo, tag string) (bool, error) {
+	resp, err := c.do(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag), repo, manifestAccept)
+	if err != nil {
+		return false, err
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, fmt.Errorf("tag %s: HTTP %d", tag, resp.StatusCode)
+}
+
+// Referrers lists artifacts that refer to a digest (OCI 1.1 referrers API).
+// A registry without the API yields (nil, nil).
+func (c *Client) Referrers(ctx context.Context, repo, digest string) ([]Descriptor, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/v2/"+repo+"/referrers/"+url.PathEscape(digest), repo, "application/vnd.oci.image.index.v1+json")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("referrers: HTTP %d", resp.StatusCode)
+	}
+	var idx struct {
+		Manifests []Descriptor `json:"manifests"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&idx); err != nil {
+		return nil, fmt.Errorf("referrers: %w", err)
+	}
+	return idx.Manifests, nil
 }

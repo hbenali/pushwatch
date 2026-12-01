@@ -6,4 +6,6 @@
 - **Poller announced nothing after the first start**: the first cycle only records existing tags; later pushes are announced.
 - **`environment variable X is not set`**: every `${X}` in the config must exist when pushwatch starts.
 - **Email fails with `unencrypted connection`**: SMTP credentials are refused over plain TCP to a remote host; use `tls: starttls` or `tls`.
+- **No "Verification" lines in a notification**: the registry is not on the allowlist (add it under `verify.registries`), `verify.enabled` is false, or the registry was unreachable (see the "inspection failed" log line; the push is still delivered). `pushwatch inspect IMAGE` shows what pushwatch sees.
+- **"signature found" but I need proof**: it only means a cosign artifact exists. Run `cosign verify` yourself.
 - **Registry:2 config**: `notifications.endpoints` must be set in the YAML file; the list does not work through environment variables.

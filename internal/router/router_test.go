@@ -120,3 +120,28 @@ func TestOneLine(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestEnricherRunsBeforeDelivery(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	r.SetEnricher(func(_ context.Context, e event.Event) (event.Event, error) {
+		e.Details = &event.Details{Signed: true}
+		return e, nil
+	})
+	r.Submit(ev("docker.io", "hbenali/x", "latest", "sha256:e1"))
+	wait(t, f, 1)
+	if f.got[0].Details == nil || !f.got[0].Details.Signed {
+		t.Fatalf("delivered without details: %+v", f.got[0])
+	}
+}
+
+func TestEnricherFailureStillDelivers(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	r.SetEnricher(func(_ context.Context, e event.Event) (event.Event, error) { return e, errors.New("registry down") })
+	r.Submit(ev("docker.io", "hbenali/x", "latest", "sha256:e2"))
+	wait(t, f, 1)
+	if f.got[0].Details != nil {
+		t.Fatal("no details expected")
+	}
+}

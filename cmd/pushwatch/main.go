@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hbenali/pushwatch/internal/config"
+	"github.com/hbenali/pushwatch/internal/enrich"
 	"github.com/hbenali/pushwatch/internal/event"
 	"github.com/hbenali/pushwatch/internal/metrics"
 	"github.com/hbenali/pushwatch/internal/notify"
@@ -34,6 +36,7 @@ Usage:
   pushwatch check [-config FILE]     validate the configuration
   pushwatch test [-config FILE] [NOTIFIER...]   send a sample event
   pushwatch healthcheck [-config FILE]          probe /healthz (for Docker)
+  pushwatch inspect [-config FILE] IMAGE[:TAG]  show platforms and verification badges
   pushwatch version
 `
 
@@ -63,6 +66,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg, err := config.Load(*path)
+	if err != nil && cmd == "inspect" && errors.Is(err, os.ErrNotExist) {
+		cfg, err = &config.Config{}, nil // inspect works without a config file
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "pushwatch:", err)
 		return 1
@@ -76,6 +82,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			len(cfg.Notifiers), len(cfg.Webhooks), len(cfg.Subscriptions), len(cfg.Poll.Targets))
 	case "test":
 		err = sendTest(cfg, fs.Args(), stdout)
+	case "inspect":
+		err = inspect(cfg, fs.Args(), stdout)
 	case "healthcheck":
 		err = healthcheck(cfg)
 	default:
@@ -111,6 +119,9 @@ func serve(cfg *config.Config, log *slog.Logger) error {
 	rt, err := router.New(cfg, notifiers, m, log)
 	if err != nil {
 		return err
+	}
+	if cfg.Verify.Active() {
+		rt.SetEnricher(enrich.New(cfg).Enrich)
 	}
 	st, err := state.Open(cfg.StateFile)
 	if err != nil {
@@ -196,4 +207,40 @@ func healthcheck(cfg *config.Config) error {
 		return fmt.Errorf("healthz: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func inspect(cfg *config.Config, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: pushwatch inspect IMAGE[:TAG]")
+	}
+	img, tag := event.SplitRef(args[0])
+	if tag == "" {
+		tag = "latest"
+	}
+	reg, repo, _ := strings.Cut(img, "/")
+	en := enrich.New(cfg)
+	if !en.Allowed(reg) {
+		return fmt.Errorf("registry %s is not allowed: add it to verify.registries", reg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	e, err := en.Enrich(ctx, event.Event{Registry: reg, Repository: repo, Tag: tag})
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "%s\nDigest: %s\n", e.Ref(), e.Digest)
+	if d := e.Details; d != nil {
+		_, _ = fmt.Fprintf(out, "Verification: %s\n", orNone(d.BadgeText()))
+		for _, p := range d.Platforms {
+			_, _ = fmt.Fprintf(out, "  %-16s %s\n", p.Name(), p.Digest)
+		}
+	}
+	return nil
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
