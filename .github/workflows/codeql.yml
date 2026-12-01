@@ -33,7 +33,10 @@ jobs:
       matrix:
         # The project language (javascript-typescript, go, python, ...) plus the
         # GitHub Actions workflow files themselves (injection, permissions, ...).
-        language: [go, actions]
+        # Go cannot use build-mode "none" (only autobuild/manual); actions can.
+        include:
+          - {language: go, build-mode: autobuild}
+          - {language: actions, build-mode: none}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -41,7 +44,7 @@ jobs:
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
-          build-mode: none
+          build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Analyze
