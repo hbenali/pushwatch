@@ -6,6 +6,7 @@ package enrich
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -101,12 +102,20 @@ func (en *Enricher) Client(reg string) (*registry.Client, error) {
 // VerifyDigest cryptographically verifies the signatures of repo@digest with
 // the configured cosign keys and Notation certificates.
 func (en *Enricher) VerifyDigest(ctx context.Context, c *registry.Client, repo, digest string) []sigverify.Result {
+	var blobs [][]byte
+	if en.bundles != nil {
+		blobs, _ = sigverify.FindBundles(ctx, c, repo, digest)
+	}
+	return en.verifyDigest(ctx, c, repo, digest, blobs)
+}
+
+func (en *Enricher) verifyDigest(ctx context.Context, c *registry.Client, repo, digest string, blobs [][]byte) []sigverify.Result {
 	var out []sigverify.Result
 	if len(en.keys) > 0 {
 		out = append(out, sigverify.Cosign(ctx, c, repo, digest, en.keys))
 	}
 	if en.bundles != nil {
-		out = append(out, en.bundles.Verify(ctx, c, repo, digest)...)
+		out = append(out, en.bundles.VerifyBlobs(blobs, digest)...)
 	}
 	if en.roots != nil {
 		out = append(out, sigverify.Notation(ctx, c, repo, digest, en.roots, time.Now()))
@@ -123,23 +132,50 @@ func (en *Enricher) Allowed(registry string) bool {
 // Enrich returns e with Details (and Digest, if it was missing) filled in.
 // Registries outside the allowlist are left untouched. Errors reading the
 // manifest are returned; signature/attestation lookups are best effort.
+//
+// The tag is resolved on the registry and the digest is computed from the
+// manifest bytes served. A digest in the event (a webhook payload is only as
+// trustworthy as its sender) must be the one the tag points to, otherwise a
+// sender could pair a tag with the digest of some genuinely signed image and
+// have the notification say "VERIFIED" for something that was never pushed.
 func (en *Enricher) Enrich(ctx context.Context, e event.Event) (event.Event, error) {
 	a, ok := en.hosts[e.Registry]
 	if !ok {
 		return e, nil
 	}
 	c := registry.New(e.Registry, a.username, a.password, a.insecure)
-	ref := e.Digest
-	if ref == "" {
-		ref = e.Tag
-	}
-	m, err := c.GetManifest(ctx, e.Repository, ref)
+	m, err := manifestOfTag(ctx, c, e.Repository, e.Tag)
 	if err != nil {
 		return e, err
 	}
-	if e.Digest == "" {
-		e.Digest = m.Digest
+	if e.Digest != "" && e.Digest != m.Digest {
+		return e, fmt.Errorf("the event names digest %s but tag %s points to %s", e.Digest, e.Tag, m.Digest)
 	}
+	e.Digest = m.Digest
+	e.Details = en.describe(ctx, c, e, m)
+	return e, nil
+}
+
+// retryDelays: a push notification can reach us before the registry (or the
+// CDN in front of it) resolves the new tag; "not found" is retried briefly.
+var retryDelays = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}
+
+func manifestOfTag(ctx context.Context, c *registry.Client, repo, tag string) (*registry.Manifest, error) {
+	for i := 0; ; i++ {
+		m, err := c.GetManifest(ctx, repo, tag)
+		if err == nil || !errors.Is(err, registry.ErrNotFound) || i >= len(retryDelays) {
+			return m, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(retryDelays[i]):
+		}
+	}
+}
+
+// describe inspects the image whose manifest m was fetched for e.
+func (en *Enricher) describe(ctx context.Context, c *registry.Client, e event.Event, m *registry.Manifest) *event.Details {
 	d := &event.Details{Official: isOfficial(e.Registry, e.Repository)}
 	if m.IsIndex() {
 		d.MultiArch = true
@@ -151,42 +187,43 @@ func (en *Enricher) Enrich(ctx context.Context, e event.Event) (event.Event, err
 			if desc.Platform == nil || desc.Platform.OS == "unknown" {
 				continue
 			}
-			d.Platforms = append(d.Platforms, event.Platform{
+			p := event.Platform{
 				OS: desc.Platform.OS, Architecture: desc.Platform.Architecture,
 				Variant: desc.Platform.Variant, Digest: desc.Digest,
-			})
+			}
+			if event.ValidPlatform(p) && len(d.Platforms) < 64 {
+				d.Platforms = append(d.Platforms, p)
+			}
 		}
 		d.MultiArch = len(d.Platforms) > 1
 	}
-	if sub := e.Digest; sub != "" || m.Digest != "" {
-		if sub == "" {
-			sub = m.Digest
-		}
-		en.signatures(ctx, c, e.Repository, sub, d)
-		if en.Trusts() {
-			d.Checked = true
-			for _, r := range en.VerifyDigest(ctx, c, e.Repository, sub) {
-				if r.Kind == "attestation" {
-					d.Attested = d.Attested || r.Found
-					if r.Verified {
-						d.VerifiedAttestations = append(d.VerifiedAttestations, event.VerifiedAttestation{Predicate: r.Predicate, Signer: r.Signer})
-					}
-					continue
+	digest := m.Digest
+	// Sigstore bundles are fetched once and used both to say what is present
+	// and to verify it.
+	blobs, _ := sigverify.FindBundles(ctx, c, e.Repository, digest)
+	en.signatures(ctx, c, e.Repository, digest, blobs, d)
+	if en.Trusts() {
+		d.Checked = true
+		for _, r := range en.verifyDigest(ctx, c, e.Repository, digest, blobs) {
+			if r.Kind == "attestation" {
+				d.Attested = d.Attested || r.Found
+				if r.Verified {
+					d.VerifiedAttestations = append(d.VerifiedAttestations, event.VerifiedAttestation{Predicate: r.Predicate, Signer: r.Signer})
 				}
-				d.Signed = d.Signed || r.Found
-				if r.Verified && !d.Verified {
-					d.Verified, d.VerifiedBy = true, Describe(r)
-				}
+				continue
+			}
+			d.Signed = d.Signed || r.Found
+			if r.Verified && !d.Verified {
+				d.Verified, d.VerifiedBy = true, Describe(r)
 			}
 		}
 	}
-	e.Details = d
-	return e, nil
+	return d
 }
 
 // signatures looks for cosign artifacts, first through the OCI referrers API
 // and then through cosign's legacy tag convention (sha256-<hex>.sig / .att).
-func (en *Enricher) signatures(ctx context.Context, c *registry.Client, repo, digest string, d *event.Details) {
+func (en *Enricher) signatures(ctx context.Context, c *registry.Client, repo, digest string, blobs [][]byte, d *event.Details) {
 	if refs, err := c.Referrers(ctx, repo, digest); err == nil {
 		for _, r := range refs {
 			t := strings.ToLower(r.ArtifactType + " " + r.MediaType)
@@ -201,13 +238,11 @@ func (en *Enricher) signatures(ctx context.Context, c *registry.Client, repo, di
 			}
 		}
 	}
-	if blobs, err := sigverify.FindBundles(ctx, c, repo, digest); err == nil {
-		for _, blob := range blobs {
-			if kind, _ := sigverify.ClassifyBundle(blob); kind == "attestation" {
-				d.Attested = true
-			} else {
-				d.Signed = true
-			}
+	for _, blob := range blobs {
+		if kind, _ := sigverify.ClassifyBundle(blob); kind == "attestation" {
+			d.Attested = true
+		} else {
+			d.Signed = true
 		}
 	}
 	prefix := strings.Replace(digest, ":", "-", 1)

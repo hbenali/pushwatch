@@ -199,15 +199,29 @@ func NormalizePattern(p string) string {
 }
 
 var (
-	tagRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-	digestRe = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	tagRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	// hostRe is a DNS name or IPv4 address, or a bracketed IPv6 address, with an
+	// optional port: nothing that could carry markup, newlines or a URL.
+	hostRe     = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?$`)
+	platformRe = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
+	digestRe   = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
+
+// ValidDigest reports whether s is a well-formed sha256 digest.
+func ValidDigest(s string) bool { return digestRe.MatchString(s) }
+
+// ValidPlatform reports whether a platform entry is safe to show: short,
+// lower-case identifiers and a well-formed digest.
+func ValidPlatform(p Platform) bool {
+	return platformRe.MatchString(p.OS) && platformRe.MatchString(p.Architecture) &&
+		(p.Variant == "" || platformRe.MatchString(p.Variant)) && digestRe.MatchString(p.Digest)
+}
 
 // Valid reports whether the registry, repository, tag and digest are
 // well-formed. Events come from webhook payloads and registries, which are
 // not trusted to send sane names: a malformed one is dropped, not delivered.
 func (e Event) Valid() bool {
-	if e.Registry == "" || len(e.Registry) > 255 || strings.ContainsAny(e.Registry, " /\\?#@") {
+	if !hostRe.MatchString(e.Registry) {
 		return false
 	}
 	if !registryNameOK(e.Repository) || !tagRe.MatchString(e.Tag) {
@@ -227,7 +241,48 @@ func registryNameOK(name string) bool { return len(name) <= 255 && repoNameRe.Ma
 func (e Event) Sanitized() Event {
 	e.Actor = cleanActor(e.Actor)
 	e.URL = cleanURL(e.URL)
+	if e.Details != nil {
+		e.Details = e.Details.sanitized()
+	}
 	return e
+}
+
+const maxPlatforms = 64
+
+// sanitized returns a copy whose strings are safe to show. The platform list
+// comes from a manifest served by a registry anyone may push to: entries with
+// markup, newlines or oversized values are dropped, and the list is capped.
+func (d *Details) sanitized() *Details {
+	c := *d
+	c.Platforms = nil
+	for _, p := range d.Platforms {
+		if len(c.Platforms) >= maxPlatforms {
+			break
+		}
+		if ValidPlatform(p) {
+			c.Platforms = append(c.Platforms, p)
+		}
+	}
+	c.VerifiedBy = cleanLine(d.VerifiedBy)
+	c.VerifiedAttestations = nil
+	for _, a := range d.VerifiedAttestations {
+		c.VerifiedAttestations = append(c.VerifiedAttestations, VerifiedAttestation{Predicate: cleanLine(a.Predicate), Signer: cleanLine(a.Signer)})
+	}
+	return &c
+}
+
+// cleanLine drops control characters and caps the length.
+func cleanLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
 }
 
 // cleanActor keeps a username/e-mail-like subset and at most 64 characters.

@@ -208,7 +208,25 @@ func leafFor(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey) (*x509
 }
 
 func notationEnvelope(leaf *x509.Certificate, key *ecdsa.PrivateKey, chain []*x509.Certificate, digest string) []byte {
-	prot := b64u([]byte(`{"alg":"ES256","cty":"application/vnd.cncf.notary.payload.v1+json"}`))
+	return notationEnvelopeWith(leaf, key, chain, digest, nil)
+}
+
+// notationEnvelopeWith builds a JWS like notation does; extra overrides or adds
+// protected-header fields (nil value deletes one).
+func notationEnvelopeWith(leaf *x509.Certificate, key *ecdsa.PrivateKey, chain []*x509.Certificate, digest string, extra map[string]any) []byte {
+	hdr := map[string]any{
+		"alg": "ES256", "cty": "application/vnd.cncf.notary.payload.v1+json",
+		"crit": []string{"io.cncf.notary.signingScheme"}, "io.cncf.notary.signingScheme": "notary.x509",
+	}
+	for k, v := range extra {
+		if v == nil {
+			delete(hdr, k)
+		} else {
+			hdr[k] = v
+		}
+	}
+	hb, _ := json.Marshal(hdr)
+	prot := b64u(hb)
 	payload := b64u([]byte(fmt.Sprintf(`{"targetArtifact":{"mediaType":"x","digest":%q,"size":1}}`, digest)))
 	h := sha256.Sum256([]byte(prot + "." + payload))
 	r, sg, _ := ecdsa.Sign(rand.Reader, key, h[:])
@@ -382,5 +400,87 @@ func TestNotationRejectsCertificatesNotMeantForCodeSigning(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("%s: want ok=%v, got %v", name, c.ok, err)
 		}
+	}
+}
+
+// Regression: the protected header's "crit" list, signing scheme and expiry
+// used to be ignored: an expired signature, or one requiring an extension we do
+// not understand, was reported VERIFIED.
+func TestNotationHonoursCritSchemeAndExpiry(t *testing.T) {
+	ca, caKey := newCA(t)
+	leaf, key := leafFor(t, ca, caKey)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	for name, c := range map[string]struct {
+		extra map[string]any
+		ok    bool
+	}{
+		"plain":                       {nil, true},
+		"expiry in the future":        {map[string]any{"io.cncf.notary.expiry": future, "crit": []string{"io.cncf.notary.signingScheme", "io.cncf.notary.expiry"}}, true},
+		"expired":                     {map[string]any{"io.cncf.notary.expiry": past, "crit": []string{"io.cncf.notary.signingScheme", "io.cncf.notary.expiry"}}, false},
+		"expired, not listed in crit": {map[string]any{"io.cncf.notary.expiry": past}, false},
+		"unreadable expiry":           {map[string]any{"io.cncf.notary.expiry": "tomorrow"}, false},
+		"unknown critical extension":  {map[string]any{"crit": []string{"io.cncf.notary.signingScheme", "com.example.must-understand"}}, false},
+		"signing authority scheme":    {map[string]any{"io.cncf.notary.signingScheme": "notary.x509.signingAuthority"}, false},
+		"no signing scheme":           {map[string]any{"io.cncf.notary.signingScheme": nil, "crit": []string{}}, false},
+	} {
+		_, err := verifyJWS(notationEnvelopeWith(leaf, key, nil, imgDigest, c.extra), imgDigest, roots, time.Now())
+		if (err == nil) != c.ok {
+			t.Errorf("%s: want ok=%v, got %v", name, c.ok, err)
+		}
+	}
+}
+
+// Regression: anyone who can push to a repository can attach referrers; the
+// bundles one image may make us hold in memory are bounded.
+func TestFindBundlesIsBounded(t *testing.T) {
+	s := newStore()
+	big := make([]byte, 1500<<10) // 1.5 MiB each, under the per-bundle cap
+	var refs []string
+	for i := 0; i < 30; i++ {
+		blob := append([]byte(fmt.Sprintf(`{"i":%d}`, i)), big...)
+		ld := s.add(blob)
+		m := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","digest":%q,"size":%d}]}`, ld, len(blob))
+		sum := sha256.Sum256([]byte(m))
+		md := fmt.Sprintf("sha256:%x", sum)
+		s.manifests[md] = m
+		refs = append(refs, fmt.Sprintf(`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"artifactType":"application/vnd.dev.sigstore.bundle.v0.3+json"}`, md, len(m)))
+	}
+	s.referrers[imgDigest] = `{"schemaVersion":2,"manifests":[` + strings.Join(refs, ",") + `]}`
+	blobs, err := FindBundles(context.Background(), s.serve(t), "team/app", imgDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, b := range blobs {
+		total += len(b)
+	}
+	if len(blobs) > maxBundleCount || total > maxBundlesTotal {
+		t.Fatalf("held %d bundles, %d bytes (caps %d, %d)", len(blobs), total, maxBundleCount, maxBundlesTotal)
+	}
+}
+
+// The count cap on its own: many tiny bundles stay far below the size cap.
+func TestFindBundlesCountIsBounded(t *testing.T) {
+	s := newStore()
+	var refs []string
+	for i := 0; i < 40; i++ {
+		blob := []byte(fmt.Sprintf(`{"i":%d}`, i))
+		ld := s.add(blob)
+		m := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","digest":%q,"size":%d}]}`, ld, len(blob))
+		sum := sha256.Sum256([]byte(m))
+		md := fmt.Sprintf("sha256:%x", sum)
+		s.manifests[md] = m
+		refs = append(refs, fmt.Sprintf(`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"artifactType":"application/vnd.dev.sigstore.bundle.v0.3+json"}`, md, len(m)))
+	}
+	s.referrers[imgDigest] = `{"schemaVersion":2,"manifests":[` + strings.Join(refs, ",") + `]}`
+	blobs, err := FindBundles(context.Background(), s.serve(t), "team/app", imgDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blobs) != maxBundleCount {
+		t.Fatalf("got %d bundles, want exactly the cap of %d", len(blobs), maxBundleCount)
 	}
 }

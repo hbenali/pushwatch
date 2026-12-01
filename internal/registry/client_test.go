@@ -2,15 +2,33 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestSameSiteAndNextLink(t *testing.T) {
-	if !sameSite("auth.docker.io", "registry-1.docker.io") || sameSite("evil.example.net", "ghcr.io") || sameSite("evil", "ghcr.io") {
-		t.Fatal("sameSite")
+func TestCredentialsMayGoAndNextLink(t *testing.T) {
+	for _, c := range []struct {
+		realm, registry string
+		want            bool
+	}{
+		{"ghcr.io", "ghcr.io", true},
+		{"auth.example.com", "example.com", true}, // a subdomain of the registry
+		{"auth.docker.io", "registry-1.docker.io", true},
+		{"gitlab.com", "registry.gitlab.com", true},
+		{"evil.example.net", "ghcr.io", false},
+		{"evil.co.uk", "good.co.uk", false}, // siblings under a public suffix are not the same site
+		{"evil.github.io", "good.github.io", false},
+		{"a.azurecr.io", "b.azurecr.io", false},
+		{"ghcr.io.evil.net", "ghcr.io", false},
+		{"notghcr.io", "ghcr.io", false},
+	} {
+		if got := credentialsMayGo(c.realm, c.registry); got != c.want {
+			t.Errorf("credentialsMayGo(%q, %q) = %v, want %v", c.realm, c.registry, got, c.want)
+		}
 	}
 	if nextLink(`</v2/a/tags/list?n=1&last=x>; rel="next"`) == "" || nextLink(`<https://evil.example/v2/x>; rel="next"`) != "" {
 		t.Fatal("nextLink must only follow relative /v2/ links")
@@ -97,5 +115,54 @@ func TestTagListIsBounded(t *testing.T) {
 	}
 	if len(tags) > maxTags || pages > maxTagPages {
 		t.Fatalf("unbounded: %d tags, %d pages", len(tags), pages)
+	}
+}
+
+// Regression: the digest of a manifest is computed from the bytes served. A
+// registry that sends the Docker-Content-Digest of a signed image together with
+// other content must be refused, or a signature check on that digest would
+// vouch for content nobody signed.
+func TestManifestDigestIsComputedNotTrusted(t *testing.T) {
+	body := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}`
+	sum := sha256.Sum256([]byte(body))
+	genuine := fmt.Sprintf("sha256:%x", sum)
+	lie := "sha256:" + strings.Repeat("1", 64)
+
+	serve := func(header string) *Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if header != "" {
+				w.Header().Set("Docker-Content-Digest", header)
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return New(strings.TrimPrefix(srv.URL, "http://"), "", "", true)
+	}
+	ctx := context.Background()
+
+	m, err := serve(genuine).GetManifest(ctx, "team/app", "v1")
+	if err != nil || m.Digest != genuine {
+		t.Fatalf("honest registry: %v %+v", err, m)
+	}
+	if m, err = serve("").GetManifest(ctx, "team/app", "v1"); err != nil || m.Digest != genuine {
+		t.Fatalf("no header: the digest must still be computed: %v %+v", err, m)
+	}
+	if _, err = serve(lie).GetManifest(ctx, "team/app", "v1"); err == nil || !strings.Contains(err.Error(), "registry reports") {
+		t.Fatalf("a lying Docker-Content-Digest must be refused: %v", err)
+	}
+	if _, err = serve("").GetManifest(ctx, "team/app", lie); err == nil || !strings.Contains(err.Error(), "hashes to") {
+		t.Fatalf("content that does not hash to the requested digest must be refused: %v", err)
+	}
+	if m, err = serve("").GetManifest(ctx, "team/app", genuine); err != nil || m.Digest != genuine {
+		t.Fatalf("matching digest reference: %v", err)
+	}
+}
+
+func TestGetBlobRejectsMalformedDigests(t *testing.T) {
+	c := New("127.0.0.1:1", "", "", true)
+	for _, d := range []string{"sha256:" + strings.Repeat("g", 64), "sha256:../../x", "sha256:" + strings.Repeat("a", 63), "md5:abc", ""} {
+		if _, err := c.GetBlob(context.Background(), "team/app", d, 10); err == nil || !strings.Contains(err.Error(), "only sha256") {
+			t.Errorf("%q must be refused before any request: %v", d, err)
+		}
 	}
 }

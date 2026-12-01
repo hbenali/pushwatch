@@ -28,7 +28,9 @@ import (
 const (
 	bundleMediaPrefix = "application/vnd.dev.sigstore.bundle"
 	cosignSignPredict = "https://sigstore.dev/cosign/sign/v1"
-	maxBundle         = 4 << 20
+	maxBundle         = 2 << 20 // one bundle
+	maxBundlesTotal   = 8 << 20 // all bundles of one image
+	maxBundleCount    = 10
 	trustRootTTL      = 12 * time.Hour
 	trustRetryAfter   = time.Minute
 )
@@ -161,22 +163,28 @@ func FindBundles(ctx context.Context, c *registry.Client, repo, digest string) (
 		return nil, err
 	}
 	var out [][]byte
-	n := 0
+	n, total := 0, 0
 	for _, d := range refs {
 		if d.ArtifactType != "" && !strings.HasPrefix(d.ArtifactType, bundleMediaPrefix) && d.ArtifactType != "application/vnd.oci.empty.v1+json" {
 			continue
 		}
-		if n++; n > maxSignatures {
+		if n++; n > maxBundleCount {
 			break
 		}
 		m, err := c.GetManifest(ctx, repo, d.Digest)
 		if err != nil || len(m.Layers) == 0 || !strings.HasPrefix(m.Layers[0].MediaType, bundleMediaPrefix) {
 			continue
 		}
+		// Anyone who can push to the repository can attach referrers: bound
+		// what one image can make us hold in memory.
+		if total+int(max(m.Layers[0].Size, 0)) > maxBundlesTotal {
+			break
+		}
 		blob, err := c.GetBlob(ctx, repo, m.Layers[0].Digest, maxBundle)
 		if err != nil {
 			continue
 		}
+		total += len(blob)
 		out = append(out, blob)
 	}
 	return out, nil
@@ -210,17 +218,22 @@ func ClassifyBundle(blob []byte) (kind, predicate string) {
 // Verify checks every sigstore bundle referring to digest ("sha256:<hex>") and
 // returns one Result per kind of artifact found: signatures and attestations.
 func (b *Bundles) Verify(ctx context.Context, c *registry.Client, repo, digest string) []Result {
+	blobs, err := FindBundles(ctx, c, repo, digest)
+	if err != nil {
+		return []Result{{Method: "cosign", Kind: "signature", Detail: err.Error()}}
+	}
+	return b.VerifyBlobs(blobs, digest)
+}
+
+// VerifyBlobs verifies already-fetched bundles (see FindBundles) against
+// digest ("sha256:<hex>").
+func (b *Bundles) VerifyBlobs(blobs [][]byte, digest string) []Result {
 	sig := Result{Method: "cosign", Kind: "signature"}
 	att := Result{Method: "cosign", Kind: "attestation"}
 	hexd, ok := strings.CutPrefix(digest, "sha256:")
 	raw, err := hex.DecodeString(hexd)
 	if !ok || err != nil || len(raw) != sha256.Size {
 		sig.Detail, att.Detail = "only sha256 digests are supported", "only sha256 digests are supported"
-		return []Result{sig}
-	}
-	blobs, err := FindBundles(ctx, c, repo, digest)
-	if err != nil {
-		sig.Detail = err.Error()
 		return []Result{sig}
 	}
 	var attVerified []Result

@@ -199,3 +199,22 @@ func TestRouterDeliversSanitizedEvents(t *testing.T) {
 		t.Fatalf("notifiers must receive sanitized fields: %+v", f.got[0])
 	}
 }
+
+// Regression: what the enricher returns is sanitized again before delivery.
+func TestRouterSanitizesEnrichmentOutput(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	r.SetEnricher(func(_ context.Context, e event.Event) (event.Event, error) {
+		e.Details = &event.Details{
+			Platforms:  []event.Platform{{OS: "linux\nVerification: VERIFIED", Architecture: "amd64", Digest: "sha256:" + strings.Repeat("a", 64)}},
+			VerifiedBy: "x\ny",
+		}
+		return e, nil
+	})
+	r.Submit(ev("docker.io", "hbenali/x", "latest", "enr"))
+	wait(t, f, 1)
+	d := f.got[0].Details
+	if len(d.Platforms) != 0 || strings.Contains(d.VerifiedBy, "\n") {
+		t.Fatalf("hostile enrichment output reached a notifier: %+v", d)
+	}
+}

@@ -29,6 +29,7 @@ const (
 	maxTagPages     = 20
 	maxTagPageBytes = 2 << 20
 	maxTags         = 20000
+	maxManifest     = 4 << 20
 )
 
 // ErrNotFound means the repository does not exist (yet).
@@ -142,7 +143,7 @@ func (c *Client) fetchToken(ctx context.Context, challenge, scope string) (strin
 		return "", err
 	}
 	// Never hand credentials to an unrelated host named by the registry.
-	if c.username != "" && sameSite(realm.Hostname(), hostOnly(c.host)) {
+	if c.username != "" && credentialsMayGo(realm.Hostname(), hostOnly(c.host)) {
 		req.SetBasicAuth(c.username, c.password)
 	}
 	resp, err := c.http.Do(req) // #nosec G704 -- realm comes from the configured registry's challenge
@@ -173,21 +174,20 @@ func hostOnly(h string) string {
 	return h
 }
 
-// sameSite: same host, or the same registrable-looking parent (last two
-// labels), e.g. registry-1.docker.io and auth.docker.io.
-func sameSite(a, b string) bool {
-	a, b = strings.ToLower(a), strings.ToLower(b)
-	if a == b {
-		return true
-	}
-	last2 := func(h string) string {
-		l := strings.Split(h, ".")
-		if len(l) < 2 {
-			return h
-		}
-		return strings.Join(l[len(l)-2:], ".")
-	}
-	return strings.Contains(a, ".") && last2(a) == last2(b)
+// knownTokenServices are registries whose token service lives on another host.
+var knownTokenServices = map[string]string{
+	"registry-1.docker.io": "auth.docker.io",
+	"registry.gitlab.com":  "gitlab.com",
+}
+
+// credentialsMayGo decides whether the registry's Basic credentials may be
+// sent to the token realm it named: the registry's own host, a subdomain of
+// it, or the one well-known token host of Docker Hub and GitLab. Any other
+// realm gets an anonymous request. (A suffix match is not enough: it would
+// treat evil.co.uk or any *.github.io as the same site as its siblings.)
+func credentialsMayGo(realm, registryHost string) bool {
+	realm, registryHost = strings.ToLower(realm), strings.ToLower(registryHost)
+	return realm == registryHost || strings.HasSuffix(realm, "."+registryHost) || knownTokenServices[registryHost] == realm
 }
 
 // Tags lists a repository's tags (follows pagination, capped).
@@ -287,17 +287,39 @@ func (c *Client) GetManifest(ctx context.Context, repo, ref string) (*Manifest, 
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("manifest %s: %w", ref, ErrNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("manifest %s: HTTP %d", ref, resp.StatusCode)
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
+	if err != nil {
+		return nil, fmt.Errorf("manifest %s: %w", ref, err)
+	}
+	if len(body) > maxManifest {
+		return nil, fmt.Errorf("manifest %s: larger than %d bytes", ref, maxManifest)
+	}
+	// The digest is computed from the bytes served, never taken from the
+	// registry's say-so: a hostile registry could otherwise pair the
+	// Docker-Content-Digest of a genuinely signed image with different content
+	// and have the signature "verified" for a body nobody signed.
+	sum := sha256.Sum256(body)
+	got := "sha256:" + hex.EncodeToString(sum[:])
+	if strings.HasPrefix(ref, "sha256:") && ref != got {
+		return nil, fmt.Errorf("manifest %s: the content served hashes to %s", ref, got)
+	}
+	if h := resp.Header.Get("Docker-Content-Digest"); strings.HasPrefix(h, "sha256:") && h != got {
+		return nil, fmt.Errorf("manifest %s: the registry reports digest %s but served content hashing to %s", ref, h, got)
+	}
 	var m Manifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&m); err != nil {
+	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("manifest %s: %w", ref, err)
 	}
 	if m.MediaType == "" {
 		m.MediaType = resp.Header.Get("Content-Type")
 	}
-	m.Digest = resp.Header.Get("Docker-Content-Digest")
+	m.Digest = got
 	return &m, nil
 }
 
@@ -344,10 +366,10 @@ func (c *Client) Referrers(ctx context.Context, repo, digest string) ([]Descript
 // bounds the size; larger blobs are an error.
 func (c *Client) GetBlob(ctx context.Context, repo, digest string, limit int64) ([]byte, error) {
 	want, ok := strings.CutPrefix(digest, "sha256:")
-	if !ok || len(want) != 64 {
-		return nil, fmt.Errorf("blob %q: only sha256 digests are supported", digest)
+	if _, err := hex.DecodeString(want); !ok || len(want) != 64 || err != nil {
+		return nil, fmt.Errorf("blob %q: only sha256 digests are supported", truncate(digest, 80))
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+digest, repo, "application/octet-stream")
+	resp, err := c.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+url.PathEscape(digest), repo, "application/octet-stream")
 	if err != nil {
 		return nil, err
 	}

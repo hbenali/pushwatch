@@ -170,9 +170,9 @@ func (r *Router) Submit(e event.Event) []string {
 				if e2, err := r.enrich(ctx, e); err != nil {
 					r.log.Warn("inspection failed, delivering without details", "ref", oneLine(e.Ref()), "error", oneLine(err.Error()))
 				} else {
-					e = e2
+					e = e2.Sanitized() // platform data comes from a registry anyone may push to
 					r.mu.Lock()
-					rec.Event = e2
+					rec.Event = e
 					r.mu.Unlock()
 				}
 				r.enqueue(rec, e, ns)

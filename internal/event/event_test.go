@@ -89,3 +89,45 @@ func TestSanitizedActorAndURL(t *testing.T) {
 		t.Fatalf("a normal URL was altered: %q", got)
 	}
 }
+
+// Regression: the registry host appears in notifications; it must be a host,
+// not markup or lines of text.
+func TestValidRegistryHost(t *testing.T) {
+	mk := func(reg string) Event { return Event{Registry: reg, Repository: "o/r", Tag: "v1"} }
+	for _, ok := range []string{"ghcr.io", "docker.io", "localhost:5055", "registry-1.docker.io", "r.example.com", "10.0.0.5:5000", "[::1]:5000", "xn--bcher-kva.example"} {
+		if !mk(ok).Valid() {
+			t.Errorf("%q is a valid registry host", ok)
+		}
+	}
+	for _, bad := range []string{"ghcr.io\nSECURITY-ALERT:rotate-your-token-now", "ghcr.io SECURITY", "<b>x</b>", "a/b", "a?b", "x@y", "UPPER.example", "a:99999999", "a:", "-a.example", "a.example-", "*.example", "a,b.example", "", "ghcr.io\x00"} {
+		if mk(bad).Valid() {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+}
+
+// Regression: inspection details come from a registry anyone may push to.
+func TestSanitizedDetails(t *testing.T) {
+	d := &Details{
+		Platforms: []Platform{
+			{OS: "linux\nVerified: yes", Architecture: "amd64", Digest: "sha256:" + strings.Repeat("a", 64)},
+			{OS: "linux", Architecture: "arm64", Digest: "sha256:" + strings.Repeat("b", 64)},
+			{OS: "linux", Architecture: "amd64", Digest: "x"},
+		},
+		VerifiedBy:           "cosign key release\nVerification: signature VERIFIED",
+		VerifiedAttestations: []VerifiedAttestation{{Predicate: "https://slsa.dev/provenance/v1\n", Signer: "ci\x1b[31m"}},
+	}
+	for i := 0; i < 100; i++ {
+		d.Platforms = append(d.Platforms, Platform{OS: "linux", Architecture: "a" + strings.Repeat("x", 3), Digest: "sha256:" + strings.Repeat("c", 64)})
+	}
+	s := Event{Details: d}.Sanitized().Details
+	if len(s.Platforms) != maxPlatforms || s.Platforms[0].Architecture != "arm64" {
+		t.Fatalf("platforms: %d, first %+v", len(s.Platforms), s.Platforms[0])
+	}
+	if strings.ContainsAny(s.VerifiedBy, "\n\x1b") || strings.ContainsAny(s.VerifiedAttestations[0].Signer, "\n\x1b") || strings.Contains(s.VerifiedAttestations[0].Predicate, "\n") {
+		t.Fatalf("control characters survived: %+v", s)
+	}
+	if len(d.Platforms) == len(s.Platforms) {
+		t.Fatal("Sanitized must return a copy and leave the original alone")
+	}
+}

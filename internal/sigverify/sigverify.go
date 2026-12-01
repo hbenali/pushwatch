@@ -266,10 +266,36 @@ func verifyJWS(raw []byte, digest string, roots *x509.CertPool, now time.Time) (
 		return "", errors.New("bad protected header")
 	}
 	var prot struct {
-		Alg string `json:"alg"`
+		Alg    string   `json:"alg"`
+		Crit   []string `json:"crit"`
+		Scheme string   `json:"io.cncf.notary.signingScheme"`
+		Expiry string   `json:"io.cncf.notary.expiry"`
 	}
 	if err := json.Unmarshal(protJSON, &prot); err != nil {
 		return "", errors.New("bad protected header")
+	}
+	// RFC 7515: a verifier must reject a signature whose "crit" lists an
+	// extension it does not understand. We understand these three.
+	for _, c := range prot.Crit {
+		switch c {
+		case "io.cncf.notary.signingScheme", "io.cncf.notary.expiry", "io.cncf.notary.authenticSigningTime":
+		default:
+			return "", fmt.Errorf("signature requires the unsupported extension %q", truncateStr(c, 60))
+		}
+	}
+	// Only the plain x509 scheme is implemented: the signingAuthority scheme
+	// has different time semantics (an authentic signing time).
+	if prot.Scheme != "notary.x509" {
+		return "", fmt.Errorf("unsupported signing scheme %q (only notary.x509)", truncateStr(prot.Scheme, 40))
+	}
+	if prot.Expiry != "" {
+		exp, err := time.Parse(time.RFC3339, prot.Expiry)
+		if err != nil {
+			return "", errors.New("unreadable signature expiry")
+		}
+		if now.After(exp) {
+			return "", fmt.Errorf("signature expired at %s", exp.UTC().Format(time.RFC3339))
+		}
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(e.Signature)
 	if err != nil {
@@ -335,4 +361,11 @@ func verifyJWSSignature(alg string, pub crypto.PublicKey, msg, sig []byte) error
 		return nil
 	}
 	return errors.New("unsupported certificate key type")
+}
+
+func truncateStr(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
 }
