@@ -154,6 +154,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ```sh
 go vet ./... && go test -race -cover ./...
+dev/smoke.sh        # end-to-end check against a local registry, Mailpit and a delivery sink (see dev/README.md)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). MIT licensed.

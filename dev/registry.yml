@@ -1,0 +1,15 @@
+version: 0.1
+storage:
+  filesystem: {rootdirectory: /var/lib/registry}
+  delete: {enabled: true}
+http:
+  addr: 127.0.0.1:5055
+notifications:
+  endpoints:
+    - name: pushwatch
+      url: http://127.0.0.1:8085/hook/registry
+      headers:
+        Authorization: ["Bearer dev-token-0123456789abcdef"]
+      timeout: 2s
+      threshold: 1
+      backoff: 1s

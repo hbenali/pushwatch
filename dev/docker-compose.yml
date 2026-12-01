@@ -1,0 +1,44 @@
+# Local test stack for pushwatch. Run from the repository root:
+#   dev/up.sh            (generates dev keys, builds pushwatch, starts everything)
+#   dev/smoke.sh         (automated end-to-end check)
+#
+# Host networking on purpose: the registry reports the host it was pushed to
+# ("localhost:5055") in its notifications, and pushwatch must reach the same
+# address to inspect the image. Linux only (Docker Desktop has no host network).
+#
+#   registry  127.0.0.1:5055   registry:2, sends push notifications to pushwatch
+#   pushwatch 127.0.0.1:8085   built from this checkout
+#   mailpit   UI http://127.0.0.1:8025, SMTP 127.0.0.1:1025
+#   sink      http://127.0.0.1:9099  records Slack-style and JSON deliveries
+name: pushwatch-dev
+services:
+  registry:
+    image: registry:2
+    network_mode: host
+    volumes:
+      - ./registry.yml:/etc/docker/registry/config.yml:ro
+      - registry-data:/var/lib/registry
+  pushwatch:
+    build:
+      context: ..
+      args: {VERSION: dev, REVISION: local}
+    network_mode: host
+    command: ["serve"]
+    volumes:
+      - ./config.yaml:/etc/pushwatch/config.yaml:ro
+      - ./keys:/keys:ro
+    depends_on: [mailpit, sink]
+  mailpit:
+    image: axllent/mailpit:v1.27
+    network_mode: host
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_UI_BIND_ADDR: 127.0.0.1:8025
+  sink:
+    image: python:3.13-alpine
+    network_mode: host
+    command: ["python", "-u", "/sink.py"]
+    volumes:
+      - ./sink.py:/sink.py:ro
+volumes:
+  registry-data:

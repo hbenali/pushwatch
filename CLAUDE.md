@@ -22,6 +22,7 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - `internal/server`: `POST /hook/{name}` (auth, 1 MiB cap), `/healthz`, `/metrics`, `/api/events`.
 - `internal/router`: subscription matching, de-dupe (15 min), worker pool, retries, history ring.
 - `internal/notify`: `Notifier` implementations (slack, discord, webhook, email).
+- `dev/`: local test stack (registry:2 + pushwatch + Mailpit + a delivery sink, host networking, Linux only) and `dev/smoke.sh`, the end-to-end check that also runs in CI. It found the OCI-index bug that unit tests missed: **after changing webhook parsing, inspection or verification, run `dev/smoke.sh`**. Dev scripts must never touch `~/.config/notation` (they use `dev/keys/xdg`).
 - `internal/registry`: read-only registry v2 client (token challenge, tags, manifests, referrers); shared by `poll` and `enrich`.
 - `internal/enrich`: inspects a pushed image (`event.Details`: platform digests, official/signature/attestation badges). Allowlist-only: **never contact a registry host that came from a webhook payload without checking `Allowed`** (SSRF); `TestEnrichNeverContactsUnlistedRegistry` guards it.
 - `internal/poll`: registry v2 client (token auth) and the baselining poller; `internal/state`: JSON digest store.
@@ -31,7 +32,7 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - **Webhook auth is mandatory** (no token = config error). Compare via `sha256` + `ConstantTimeCompare`; unknown hook and bad token both return 401. `server_test.go` guards it.
 - **Poller credentials**: `sameSite` compares *hostnames* (strip the port); comparing `host:port` silently dropped credentials for registries on custom ports (found by the fake-registry test).
 - **Poller baseline is per repository**, not per tag: a 404 repo counts as an empty baseline, so the first tag pushed later is announced; existing tags at startup are not.
-- **Distribution events**: only `push` of a *manifest with a tag*; blobs and by-digest child manifests are skipped on purpose.
+- **Distribution events**: only `push` of a *manifest or image index with a tag* (`isManifestType`: OCI index and Docker manifest list count, i.e. every multi-arch push); blobs and by-digest child manifests are skipped on purpose.
 - **Never log or return webhook URLs** (they embed secrets): `notify.post` redacts them from errors.
 - **Email header injection**: subject goes through `oneLine` + Q-encoding; addresses are re-serialised via `net/mail`.
 - Registry:2 `notifications` env vars do not work for the endpoint list; use a config file when testing end to end.

@@ -1,0 +1,39 @@
+# pushwatch configuration for the local stack (dev tokens only: never reuse them).
+listen: "127.0.0.1:8085"
+api_token: "dev-api-token-0123456789"   # http://127.0.0.1:8085/api/events
+
+notifiers:
+  mail:
+    type: email
+    host: 127.0.0.1
+    port: 1025
+    tls: none
+    from: "pushwatch <pushwatch@dev.local>"
+    to: ["dev@dev.local"]
+  slack-sink:
+    type: slack
+    url: "http://127.0.0.1:9099/slack"
+  json-sink:
+    type: webhook
+    url: "http://127.0.0.1:9099/json"
+    secret: dev-secret
+
+webhooks:
+  - name: registry
+    format: distribution
+    token: "dev-token-0123456789abcdef"
+
+subscriptions:
+  - name: releases
+    images: ["localhost:5055/*"]
+    tags: ["v*", "latest"]               # not the "stage" tag, not cosign's .sig tags
+    notify: [mail, slack-sink, json-sink]
+
+verify:
+  registries:
+    - {host: "localhost:5055", insecure: true}
+  cosign:
+    keys:
+      - {name: dev, key: "${file:/keys/cosign.pub}"}
+  notation:
+    trusted_certs: ["${file:/keys/notation-ca.crt}"]

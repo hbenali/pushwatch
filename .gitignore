@@ -21,3 +21,6 @@ coverage/
 *.pem
 *.key
 /pushwatch
+
+# dev stack signing material
+dev/keys/
