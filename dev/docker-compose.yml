@@ -16,7 +16,7 @@ services:
     image: registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
     network_mode: host
     volumes:
-      - ./registry.yml:/etc/docker/registry/config.yml:ro
+      - ./registry.yml:/etc/distribution/config.yml:ro   # registry:3 reads its config here (v2 used /etc/docker/registry)
       - registry-data:/var/lib/registry
   pushwatch:
     build:

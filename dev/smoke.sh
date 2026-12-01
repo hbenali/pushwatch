@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check of the whole pipeline against the local stack:
 #   registry push -> notification webhook -> pushwatch (inspect + verify) -> email + Slack + JSON.
-# Needs docker (with buildx), network access to Docker Hub (the test image is
-# busybox, a multi-arch image) and python3. Set KEEP=1 to leave the stack running.
+# Needs docker (with buildx), network access (the test image is
+# gcr.io/distroless/static, a multi-arch image) and python3. Set KEEP=1 to leave the stack running.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need docker; need curl; need python3

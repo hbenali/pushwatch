@@ -15,7 +15,7 @@ docker push / dev/release.sh ──▶ registry:2 ──notification──▶ pu
 | Mailpit | http://127.0.0.1:8025 | web UI for the caught emails (SMTP on 1025) |
 | sink | http://127.0.0.1:9099/events | every Slack/JSON delivery, as JSON |
 
-It uses host networking, because the registry reports the host it was pushed to (`localhost:5055`) and pushwatch must reach that same address to inspect the image. **Linux only** (Docker Desktop has no host network). Needs Docker with buildx, `curl`, `python3`, and network access to Docker Hub (the test image is the multi-arch `busybox`).
+It uses host networking, because the registry reports the host it was pushed to (`localhost:5055`) and pushwatch must reach that same address to inspect the image. **Linux only** (Docker Desktop has no host network). Needs Docker with buildx, `curl`, `python3`, and network access (the stack's images come from Docker Hub, the multi-arch test image `gcr.io/distroless/static` from gcr.io).
 
 ## Use it
 
