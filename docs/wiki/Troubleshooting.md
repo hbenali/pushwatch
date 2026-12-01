@@ -1,0 +1,9 @@
+# Troubleshooting
+
+- **401 from `/hook/<name>`**: wrong or missing token. Registries send `Authorization: Bearer <token>`; Docker Hub needs `?token=`; GitHub needs the token set as the webhook *secret*.
+- **Registry pushes arrive but nothing is sent**: no subscription matches. Image globs are matched against `registry/repo` (Docker Hub = `docker.io/...`); check the tag globs and `GET /api/events` / `pushwatch_events_total{outcome="unmatched"}`.
+- **Each push notifies once only**: de-duplication (same image, tag and digest within 15 minutes) is intentional.
+- **Poller announced nothing after the first start**: the first cycle only records existing tags; later pushes are announced.
+- **`environment variable X is not set`**: every `${X}` in the config must exist when pushwatch starts.
+- **Email fails with `unencrypted connection`**: SMTP credentials are refused over plain TCP to a remote host; use `tls: starttls` or `tls`.
+- **Registry:2 config**: `notifications.endpoints` must be set in the YAML file; the list does not work through environment variables.

@@ -1,0 +1,14 @@
+services:
+  pushwatch:
+    image: ghcr.io/hbenali/pushwatch:latest
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    env_file: .env                   # SLACK_WEBHOOK_URL, HOOK_TOKEN_*, ...
+    volumes:
+      - ./config.yaml:/etc/pushwatch/config.yaml:ro
+      - pushwatch-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  pushwatch-data:

@@ -1,0 +1,52 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const base = `
+notifiers:
+  s: {type: slack, url: "${SLACK}"}
+webhooks:
+  - {name: reg, format: distribution, token: "0123456789abcdef"}
+subscriptions:
+  - {name: a, images: ["ghcr.io/x/*"], notify: [s]}
+`
+
+func TestParseExpandsEnvAndFiles(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	c, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Notifiers["s"].URL != "https://hooks.example.com/x" || c.Listen != ":8080" {
+		t.Fatalf("%+v", c)
+	}
+	f := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(f, []byte("0123456789abcdefXYZ\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Parse([]byte(strings.Replace(base, `"0123456789abcdef"`, `"${file:`+f+`}"`, 1)))
+	if err != nil || c.Webhooks[0].Token != "0123456789abcdefXYZ" {
+		t.Fatalf("%v %+v", err, c)
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	for name, mut := range map[string]func(string) string{
+		"unset var":        func(s string) string { return strings.Replace(s, "${SLACK}", "${NOPE_UNSET}", 1) },
+		"short token":      func(s string) string { return strings.Replace(s, "0123456789abcdef", "short", 1) },
+		"unknown notifier": func(s string) string { return strings.Replace(s, "notify: [s]", "notify: [zz]", 1) },
+		"unknown key":      func(s string) string { return s + "bogus: 1\n" },
+		"bad format":       func(s string) string { return strings.Replace(s, "distribution", "nope", 1) },
+		"bad url":          func(s string) string { return strings.Replace(s, "${SLACK}", "javascript:x", 1) },
+	} {
+		if _, err := Parse([]byte(mut(base))); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}

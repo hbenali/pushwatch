@@ -1,0 +1,60 @@
+# pushwatch configuration. "${VAR}" is replaced by an environment variable
+# (unset = error); "${file:/run/secrets/x}" by the content of a file.
+listen: ":8080"
+state_file: /data/state.json        # poller memory; mount a volume to survive restarts
+api_token: "${PUSHWATCH_API_TOKEN}" # optional: enables GET /api/events, protects /metrics
+
+notifiers:
+  ops-slack:
+    type: slack                      # also works for Mattermost / Rocket.Chat incoming webhooks
+    url: "${SLACK_WEBHOOK_URL}"
+  team-discord:
+    type: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+  mail:
+    type: email
+    host: smtp.example.com
+    port: 587                        # default: 587 starttls, 465 tls, 25 none
+    tls: starttls                    # starttls | tls | none
+    username: "${SMTP_USER}"
+    password: "${SMTP_PASSWORD}"
+    from: "pushwatch <pushwatch@example.com>"
+    to: ["ops@example.com"]
+  automation:
+    type: webhook                    # POSTs the event as JSON
+    url: "https://ci.example.com/hooks/image-pushed"
+    secret: "${AUTOMATION_SECRET}"   # adds X-Pushwatch-Signature: sha256=<hmac of the body>
+    headers: {X-Env: prod}
+    # template: only for slack/discord/email, a Go text/template over the event
+
+# Inbound endpoints: POST /hook/<name>
+webhooks:
+  - name: my-registry                # registry:2 / Zot / GitLab "distribution" notifications
+    format: distribution             # distribution | dockerhub | harbor | github
+    token: "${HOOK_TOKEN_REGISTRY}"  # >= 16 chars; Authorization: Bearer <token> (or ?token=)
+    registry: registry.example.com   # used when the payload carries no host
+  - name: dockerhub                  # Docker Hub can't set headers: use ?token=
+    format: dockerhub
+    token: "${HOOK_TOKEN_HUB}"
+  - name: ghcr                       # GitHub webhook (registry_package / package events);
+    format: github                   # "token" is the webhook secret (HMAC-SHA256 signature)
+    token: "${HOOK_TOKEN_GITHUB}"
+
+subscriptions:
+  - name: my-images
+    images: ["hbenali/*", "ghcr.io/hbenali/*"]   # globs; bare names mean Docker Hub
+    tags: ["latest", "v*"]                       # empty = every tag
+    notify: [ops-slack, mail]
+  - name: base-images
+    images: ["library/alpine", "nginx"]
+    notify: [team-discord]
+
+# Registries without webhooks (or public images you don't own): poll the v2 API.
+poll:
+  interval: 5m                       # minimum 30s
+  targets:
+    - image: library/alpine
+      tags: ["3.*", "latest"]        # default: ["latest"]; at most 200 matching tags per target
+    - image: ghcr.io/hbenali/frontail
+      username: "${GHCR_USER}"       # optional
+      password: "${GHCR_TOKEN}"
