@@ -224,6 +224,9 @@ func (c *Config) validate() error {
 	if c.Listen == "" {
 		c.Listen = ":8080"
 	}
+	if c.APIToken != "" && len(c.APIToken) < 16 {
+		return errors.New("api_token must be at least 16 characters")
+	}
 	if c.Poll.Interval == 0 {
 		c.Poll.Interval = 5 * time.Minute
 	}

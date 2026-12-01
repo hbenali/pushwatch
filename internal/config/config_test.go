@@ -102,3 +102,13 @@ func TestKeylessIdentityConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestAPITokenMustBeStrong(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	if _, err := Parse([]byte("api_token: short\n" + base)); err == nil {
+		t.Fatal("a short api_token must be rejected")
+	}
+	if _, err := Parse([]byte("api_token: 0123456789abcdef\n" + base)); err != nil {
+		t.Fatal(err)
+	}
+}

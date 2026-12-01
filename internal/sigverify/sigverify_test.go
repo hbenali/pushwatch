@@ -347,3 +347,40 @@ func mustECKey(t *testing.T) *ecdsa.PublicKey {
 	}
 	return &k.PublicKey
 }
+
+func leafWith(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, ku x509.KeyUsage, eku []x509.ExtKeyUsage) (*x509.Certificate, *ecdsa.PrivateKey) {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "purpose test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: ku, ExtKeyUsage: eku}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, &k.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return c, k
+}
+
+// Regression: any certificate chaining to a trusted CA used to count as a
+// signer, including a TLS server certificate or one that cannot sign.
+func TestNotationRejectsCertificatesNotMeantForCodeSigning(t *testing.T) {
+	ca, caKey := newCA(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	for name, c := range map[string]struct {
+		ku  x509.KeyUsage
+		eku []x509.ExtKeyUsage
+		ok  bool
+	}{
+		"code signing":              {x509.KeyUsageDigitalSignature, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, true},
+		"no EKU (unrestricted)":     {x509.KeyUsageDigitalSignature, nil, true},
+		"TLS server certificate":    {x509.KeyUsageDigitalSignature, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, false},
+		"email protection only":     {x509.KeyUsageDigitalSignature, []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection}, false},
+		"key usage forbids signing": {x509.KeyUsageKeyEncipherment, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, false},
+	} {
+		leaf, key := leafWith(t, ca, caKey, c.ku, c.eku)
+		_, err := verifyJWS(notationEnvelope(leaf, key, nil, imgDigest), imgDigest, roots, time.Now())
+		if (err == nil) != c.ok {
+			t.Errorf("%s: want ok=%v, got %v", name, c.ok, err)
+		}
+	}
+}

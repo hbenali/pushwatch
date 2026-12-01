@@ -178,3 +178,24 @@ func TestEmailStripsControlCharsFromEvent(t *testing.T) {
 		t.Fatalf("control characters must be stripped from the body:\n%s", msg)
 	}
 }
+
+// Regression: a notifier URL that redirects must not be followed; the
+// notification (and any signature header) would be resent to another host.
+func TestNotifiersDoNotFollowRedirects(t *testing.T) {
+	var hits int
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+	for _, typ := range []string{"slack", "discord", "webhook"} {
+		n, _ := New(config.Notifier{Type: typ, URL: redir.URL, Secret: "s"})
+		if err := n.Send(context.Background(), sample); err == nil {
+			t.Errorf("%s: a redirect must be an error", typ)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the redirect target received %d requests", hits)
+	}
+}

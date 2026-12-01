@@ -21,6 +21,7 @@ const (
 	dedupeTTL   = 15 * time.Minute
 	historySize = 100
 	queueSize   = 1024
+	maxSeen     = 10000
 )
 
 type sub struct {
@@ -107,6 +108,12 @@ func (r *Router) SetEnricher(f func(context.Context, event.Event) (event.Event, 
 // subscriptions. Duplicates (same image, tag and digest within 15 minutes,
 // e.g. a webhook retry or webhook plus poller) are dropped.
 func (r *Router) Submit(e event.Event) []string {
+	e = e.Sanitized()
+	if !e.Valid() {
+		r.m.Inc("pushwatch_events_total", "source", e.Source, "outcome", "invalid")
+		r.log.Warn("dropping event with a malformed name", "source", e.Source, "registry", oneLine(trunc(e.Registry)), "repository", oneLine(trunc(e.Repository)))
+		return nil
+	}
 	if k := e.Key(); k != "" {
 		r.mu.Lock()
 		now := time.Now()
@@ -116,7 +123,9 @@ func (r *Router) Submit(e event.Event) []string {
 			}
 		}
 		_, dup := r.seen[k]
-		r.seen[k] = now
+		if len(r.seen) < maxSeen { // bounded: a flood of unique digests must not grow memory
+			r.seen[k] = now
+		}
 		r.mu.Unlock()
 		if dup {
 			r.m.Inc("pushwatch_events_total", "source", e.Source, "outcome", "duplicate")
@@ -185,6 +194,13 @@ func (r *Router) enqueue(rec *Record, e event.Event, ns []string) {
 			r.finish(rec, n, errQueueFull)
 		}
 	}
+}
+
+func trunc(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
 }
 
 // oneLine removes line breaks so registry-controlled text cannot forge log lines.

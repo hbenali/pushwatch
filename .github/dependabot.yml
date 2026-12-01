@@ -34,3 +34,11 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore(docker)"
+
+  # The dev/CI smoke stack's images (pinned by digest in dev/docker-compose.yml).
+  - package-ecosystem: "docker-compose"
+    directory: "/dev"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(docker)"

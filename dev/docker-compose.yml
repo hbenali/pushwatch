@@ -13,7 +13,7 @@
 name: pushwatch-dev
 services:
   registry:
-    image: registry:2
+    image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
     network_mode: host
     volumes:
       - ./registry.yml:/etc/docker/registry/config.yml:ro
@@ -29,13 +29,13 @@ services:
       - ./keys:/keys:ro
     depends_on: [mailpit, sink]
   mailpit:
-    image: axllent/mailpit:v1.27
+    image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
     network_mode: host
     environment:
       MP_SMTP_BIND_ADDR: 127.0.0.1:1025
       MP_UI_BIND_ADDR: 127.0.0.1:8025
   sink:
-    image: python:3.13-alpine
+    image: python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
     network_mode: host
     command: ["python", "-u", "/sink.py"]
     volumes:

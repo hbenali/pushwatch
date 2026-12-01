@@ -244,13 +244,19 @@ func verifyJWS(raw []byte, digest string, roots *x509.CertPool, now time.Time) (
 		certs = append(certs, cert)
 	}
 	leaf := certs[0]
+	// A signing certificate must be allowed to sign. Without this, any
+	// certificate chaining to a trusted CA (a TLS server certificate, say)
+	// would count as a signer.
+	if leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return "", errors.New("certificate may not be used for digital signatures")
+	}
 	inter := x509.NewCertPool()
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{
 		Roots: roots, Intermediates: inter, CurrentTime: now,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}); err != nil {
 		return "", fmt.Errorf("certificate is not trusted: %w", err)
 	}

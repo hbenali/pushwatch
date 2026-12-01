@@ -51,14 +51,36 @@ func New(registry, user, pass string, insecure bool) *Client {
 		scheme = "http"
 	}
 	return &Client{
-		http:   &http.Client{Timeout: 30 * time.Second},
+		http: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("refusing a redirect from https to http")
+			}
+			return nil
+		}},
 		scheme: scheme, host: host, username: user, password: pass,
 		tokens: map[string]string{},
 	}
 }
 
+// repoRe is the OCI distribution repository name grammar (lower case path
+// components separated by "/").
+var repoRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
+
+// ValidRepository reports whether name is a well-formed repository name. The
+// name reaches request paths and the token "scope", and comes from webhook
+// payloads and registries, so anything else (":", ",", "?", "#", "..", spaces)
+// must never get that far: it could request extra token scopes or reach other
+// endpoints of the registry.
+func ValidRepository(name string) bool { return len(name) <= 255 && repoRe.MatchString(name) }
+
 // do performs a GET/HEAD against the registry, answering one auth challenge.
 func (c *Client) do(ctx context.Context, method, path, repo, accept string) (*http.Response, error) {
+	if !ValidRepository(repo) {
+		return nil, fmt.Errorf("refusing malformed repository name %q", truncate(repo, 60))
+	}
 	scope := "repository:" + repo + ":pull"
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, c.scheme+"://"+c.host+path, nil)
@@ -349,4 +371,11 @@ func (c *Client) ReferrersOrFallback(ctx context.Context, repo, digest string) (
 		return nil, nil // no fallback index either: nothing refers to this digest
 	}
 	return m.Manifests, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
 }

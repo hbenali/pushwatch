@@ -59,7 +59,7 @@ func newTS(t *testing.T) (*httptest.Server, *sink) {
 	return ts, s
 }
 
-const dist = `{"events":[{"action":"push","target":{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:a","repository":"a/b","tag":"v1"},"request":{"host":"r.example.com"}}]}`
+const dist = `{"events":[{"action":"push","target":{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repository":"a/b","tag":"v1"},"request":{"host":"r.example.com"}}]}`
 
 func post(t *testing.T, url, auth, body string, hdr map[string]string) int {
 	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
@@ -142,5 +142,19 @@ func TestBodyLimitAndAPIGuard(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("api with token: %d", resp.StatusCode)
+	}
+}
+
+// Regression: an unauthenticated client must be refused before its body is
+// read: an oversized body with a wrong token is a 401, not a 413 (which would
+// mean we had already buffered it).
+func TestUnauthenticatedBodyIsNotReadFirst(t *testing.T) {
+	ts, _ := newTS(t)
+	big := strings.Repeat("x", maxBody+10)
+	if got := post(t, ts.URL+"/hook/reg", "Bearer wrong", big, nil); got != 401 {
+		t.Fatalf("got %d, want 401 before reading the body", got)
+	}
+	if got := post(t, ts.URL+"/hook/nope", "", big, nil); got != 401 {
+		t.Fatalf("unknown hook: got %d, want 401", got)
 	}
 }

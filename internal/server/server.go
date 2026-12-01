@@ -33,6 +33,14 @@ func New(cfg *config.Config, r *router.Router, m *metrics.Registry, log *slog.Lo
 	})
 	mux.HandleFunc("POST /hook/{name}", func(w http.ResponseWriter, req *http.Request) {
 		wh, known := hooks[req.PathValue("name")]
+		// Token hooks are checked before the body is read, so an
+		// unauthenticated client cannot make us buffer a megabyte. GitHub
+		// hooks sign the body, so they can only be checked after.
+		if (!known || wh.Format != "github") && !(known && equal(bearer(req), wh.Token)) {
+			m.Inc("pushwatch_webhook_rejected_total")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxBody))
 		if err != nil {
 			http.Error(w, "body too large or unreadable", http.StatusRequestEntityTooLarge)

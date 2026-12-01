@@ -40,7 +40,9 @@ func New(c config.Notifier) (Notifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("template: %w", err)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	// A webhook URL answering with a redirect is a misconfiguration or an
+	// attack; following it would resend the notification elsewhere.
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	switch c.Type {
 	case "slack":
 		return &chat{url: c.URL, tpl: tpl, client: client, kind: "slack"}, nil

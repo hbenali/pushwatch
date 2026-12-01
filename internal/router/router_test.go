@@ -2,7 +2,9 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -50,8 +52,11 @@ func setup(t *testing.T, f *fake) *Router {
 	return r
 }
 
+// ev builds an event; dig is any label, turned into a well-formed digest
+// (the router drops events with malformed names).
 func ev(reg, repo, tag, dig string) event.Event {
-	return event.Event{Source: "t", Registry: reg, Repository: repo, Tag: tag, Digest: dig, PushedAt: time.Now()}
+	sum := sha256.Sum256([]byte(dig))
+	return event.Event{Source: "t", Registry: reg, Repository: repo, Tag: tag, Digest: fmt.Sprintf("sha256:%x", sum), PushedAt: time.Now()}
 }
 
 func wait(t *testing.T, f *fake, n int) {
@@ -143,5 +148,54 @@ func TestEnricherFailureStillDelivers(t *testing.T) {
 	wait(t, f, 1)
 	if f.got[0].Details != nil {
 		t.Fatal("no details expected")
+	}
+}
+
+// Regression: events with malformed names are dropped, never delivered or
+// used to build registry requests.
+func TestRouterDropsMalformedEvents(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	bad := ev("ghcr.io", "hbenali/app", "v1", "x")
+	bad.Repository = "a:pull,repository:victim/private"
+	if names := r.Submit(bad); len(names) != 0 {
+		t.Fatalf("malformed event matched: %v", names)
+	}
+	bad = ev("ghcr.io", "hbenali/app", "v1", "y")
+	bad.Digest = "sha256:short"
+	if names := r.Submit(bad); len(names) != 0 {
+		t.Fatalf("malformed digest matched: %v", names)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if len(f.got) != 0 {
+		t.Fatalf("delivered %d malformed events", len(f.got))
+	}
+}
+
+// Regression: the de-duplication memory is bounded, so a flood of unique
+// digests (from a holder of a webhook token) cannot grow it without limit.
+func TestDedupeMemoryIsBounded(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	for i := 0; i < maxSeen+500; i++ {
+		r.Submit(ev("docker.io", "hbenali/x", "latest", fmt.Sprint("flood-", i)))
+	}
+	r.mu.Lock()
+	n := len(r.seen)
+	r.mu.Unlock()
+	if n > maxSeen {
+		t.Fatalf("seen grew to %d (cap %d)", n, maxSeen)
+	}
+}
+
+func TestRouterDeliversSanitizedEvents(t *testing.T) {
+	f := &fake{}
+	r := setup(t, f)
+	e := ev("ghcr.io", "hbenali/app", "v1", "san")
+	e.Actor, e.URL = "[click](https://evil.example)", "javascript:alert(1)"
+	r.Submit(e)
+	wait(t, f, 1)
+	if strings.ContainsAny(f.got[0].Actor, "[]()") || f.got[0].URL != "" {
+		t.Fatalf("notifiers must receive sanitized fields: %+v", f.got[0])
 	}
 }

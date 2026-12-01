@@ -3,8 +3,11 @@
 package event
 
 import (
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // DockerHub is the canonical registry host used for Docker Hub images.
@@ -193,4 +196,67 @@ func NormalizePattern(p string) string {
 		return DockerHub + "/library/" + p
 	}
 	return DockerHub + "/" + p
+}
+
+var (
+	tagRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	digestRe = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+)
+
+// Valid reports whether the registry, repository, tag and digest are
+// well-formed. Events come from webhook payloads and registries, which are
+// not trusted to send sane names: a malformed one is dropped, not delivered.
+func (e Event) Valid() bool {
+	if e.Registry == "" || len(e.Registry) > 255 || strings.ContainsAny(e.Registry, " /\\?#@") {
+		return false
+	}
+	if !registryNameOK(e.Repository) || !tagRe.MatchString(e.Tag) {
+		return false
+	}
+	return e.Digest == "" || digestRe.MatchString(e.Digest)
+}
+
+var repoNameRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
+
+func registryNameOK(name string) bool { return len(name) <= 255 && repoNameRe.MatchString(name) }
+
+// Sanitized returns e with the free-form fields made safe to show in a
+// notification. Actor and URL come straight from a webhook payload, so a
+// sender could otherwise put markdown, a fake call to action or a javascript:
+// link into a message that looks like it comes from pushwatch.
+func (e Event) Sanitized() Event {
+	e.Actor = cleanActor(e.Actor)
+	e.URL = cleanURL(e.URL)
+	return e
+}
+
+// cleanActor keeps a username/e-mail-like subset and at most 64 characters.
+func cleanActor(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n >= 64 {
+			break
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._@+-", r) {
+			b.WriteRune(r)
+			n++
+		} else if r == ' ' && b.Len() > 0 && !strings.HasSuffix(b.String(), " ") {
+			b.WriteRune(' ')
+			n++
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// cleanURL keeps a plain absolute http(s) URL of at most 300 characters.
+func cleanURL(s string) string {
+	if len(s) == 0 || len(s) > 300 || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
