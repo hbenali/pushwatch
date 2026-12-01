@@ -70,3 +70,32 @@ func TestRedirectFromHTTPSToHTTPIsRefused(t *testing.T) {
 		t.Fatalf("a downgrade redirect must be refused: %v", err)
 	}
 }
+
+// Regression: a registry answering with a huge or endless tag list must not
+// make us buffer it all.
+func TestTagListIsBounded(t *testing.T) {
+	var pages int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pages++
+		var b strings.Builder
+		b.WriteString(`{"tags":[`)
+		for i := 0; i < 5000; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`"t` + strings.Repeat("x", 5) + `"`)
+		}
+		b.WriteString(`]}`)
+		w.Header().Set("Link", `</v2/team/app/tags/list?n=1000&last=z>; rel="next"`) // endless pagination
+		_, _ = w.Write([]byte(b.String()))
+	}))
+	defer srv.Close()
+	c := New(strings.TrimPrefix(srv.URL, "http://"), "", "", true)
+	tags, err := c.Tags(context.Background(), "team/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) > maxTags || pages > maxTagPages {
+		t.Fatalf("unbounded: %d tags, %d pages", len(tags), pages)
+	}
+}

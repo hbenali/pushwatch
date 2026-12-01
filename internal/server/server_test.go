@@ -5,6 +5,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -156,5 +158,26 @@ func TestUnauthenticatedBodyIsNotReadFirst(t *testing.T) {
 	}
 	if got := post(t, ts.URL+"/hook/nope", "", big, nil); got != 401 {
 		t.Fatalf("unknown hook: got %d, want 401", got)
+	}
+}
+
+// Regression: one request must not push an unbounded number of events.
+func TestEventsPerRequestAreCapped(t *testing.T) {
+	ts, _ := newTS(t)
+	var evs []string
+	for i := 0; i < maxEvents+300; i++ {
+		evs = append(evs, fmt.Sprintf(`{"action":"push","target":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:%064x","repository":"a/b","tag":"t%d"},"request":{"host":"r.example.com"}}`, i, i))
+	}
+	req, _ := http.NewRequest("POST", ts.URL+"/hook/reg", strings.NewReader(`{"events":[`+strings.Join(evs, ",")+`]}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out map[string]int
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 202 || out["events"] != maxEvents {
+		t.Fatalf("status %d, body %v: want exactly %d events processed", resp.StatusCode, out, maxEvents)
 	}
 }

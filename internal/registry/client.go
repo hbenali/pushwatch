@@ -24,6 +24,13 @@ import (
 const manifestAccept = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, " +
 	"application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
 
+// A hostile or broken registry must not make us buffer unbounded tag lists.
+const (
+	maxTagPages     = 20
+	maxTagPageBytes = 2 << 20
+	maxTags         = 20000
+)
+
 // ErrNotFound means the repository does not exist (yet).
 var ErrNotFound = errors.New("repository not found")
 
@@ -187,7 +194,7 @@ func sameSite(a, b string) bool {
 func (c *Client) Tags(ctx context.Context, repo string) ([]string, error) {
 	var all []string
 	path := "/v2/" + repo + "/tags/list?n=1000"
-	for page := 0; page < 20 && path != ""; page++ {
+	for page := 0; page < maxTagPages && path != "" && len(all) < maxTags; page++ {
 		resp, err := c.do(ctx, http.MethodGet, path, repo, "application/json")
 		if err != nil {
 			return nil, err
@@ -203,12 +210,15 @@ func (c *Client) Tags(ctx context.Context, repo string) ([]string, error) {
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("list tags: HTTP %d", resp.StatusCode)
 			}
-			return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body)
+			return json.NewDecoder(io.LimitReader(resp.Body, maxTagPageBytes)).Decode(&body)
 		}()
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, body.Tags...)
+		if len(all) > maxTags {
+			all = all[:maxTags]
+		}
 		path = nextLink(resp.Header.Get("Link"))
 	}
 	return all, nil

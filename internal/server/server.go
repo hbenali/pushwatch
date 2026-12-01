@@ -19,7 +19,10 @@ import (
 	"github.com/hbenali/pushwatch/internal/router"
 )
 
-const maxBody = 1 << 20
+const (
+	maxBody   = 1 << 20
+	maxEvents = 200 // per request; a registry sends a handful
+)
 
 // New returns the HTTP server for cfg.
 func New(cfg *config.Config, r *router.Router, m *metrics.Registry, log *slog.Logger) *http.Server {
@@ -57,6 +60,10 @@ func New(cfg *config.Config, r *router.Router, m *metrics.Registry, log *slog.Lo
 			log.Warn("bad webhook payload", "hook", wh.Name, "error", err)
 			http.Error(w, "bad payload", http.StatusBadRequest)
 			return
+		}
+		if len(events) > maxEvents {
+			log.Warn("webhook carries too many events, ignoring the rest", "hook", wh.Name, "events", len(events), "max", maxEvents)
+			events = events[:maxEvents]
 		}
 		matched := 0
 		for _, e := range events {

@@ -9,3 +9,7 @@ dist
 .editorconfig
 .gitattributes
 dev
+.env
+.env.*
+*.pem
+*.key
