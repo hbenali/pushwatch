@@ -54,7 +54,7 @@ func parseDistribution(body []byte, defReg string) ([]event.Event, error) {
 	var out []event.Event
 	for _, e := range env.Events {
 		// Blob pushes and tagless (by-digest) manifest pushes are not "new tag" news.
-		if e.Action != "push" || !strings.Contains(e.Target.MediaType, "manifest") || e.Target.Tag == "" || e.Target.Repository == "" {
+		if e.Action != "push" || !isManifestType(e.Target.MediaType) || e.Target.Tag == "" || e.Target.Repository == "" {
 			continue
 		}
 		host := e.Request.Host
@@ -70,6 +70,13 @@ func parseDistribution(body []byte, defReg string) ([]event.Event, error) {
 		})
 	}
 	return out, nil
+}
+
+// isManifestType accepts image manifests and multi-platform indexes (Docker
+// manifest lists and OCI image indexes, i.e. every multi-arch push) but not
+// blobs such as layers and configs.
+func isManifestType(mt string) bool {
+	return strings.Contains(mt, "manifest") || strings.Contains(mt, "image.index")
 }
 
 // Docker Hub repository webhook.

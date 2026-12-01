@@ -54,3 +54,22 @@ func TestGitHub(t *testing.T) {
 		t.Fatal("ping must be ignored")
 	}
 }
+
+// Regression: multi-arch pushes arrive with an OCI image index or a Docker
+// manifest list media type; they were dropped because only "manifest" matched.
+func TestDistributionAcceptsIndexesNotBlobs(t *testing.T) {
+	for mt, want := range map[string]bool{
+		"application/vnd.oci.image.index.v1+json":                   true,
+		"application/vnd.docker.distribution.manifest.list.v2+json": true,
+		"application/vnd.oci.image.manifest.v1+json":                true,
+		"application/vnd.oci.image.layer.v1.tar+gzip":               false,
+		"application/vnd.oci.image.config.v1+json":                  false,
+		"application/vnd.docker.container.image.v1+json":            false,
+	} {
+		body := `{"events":[{"action":"push","target":{"mediaType":"` + mt + `","digest":"sha256:a","repository":"a/b","tag":"v1"},"request":{"host":"r.example.com"}}]}`
+		ev, err := Parse("distribution", nil, []byte(body), "")
+		if err != nil || (len(ev) == 1) != want {
+			t.Errorf("%s: want accepted=%v, got %d events (%v)", mt, want, len(ev), err)
+		}
+	}
+}
