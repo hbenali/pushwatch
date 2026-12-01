@@ -36,7 +36,7 @@ func New(cfg *config.Config, r *router.Router, m *metrics.Registry, log *slog.Lo
 		// Token hooks are checked before the body is read, so an
 		// unauthenticated client cannot make us buffer a megabyte. GitHub
 		// hooks sign the body, so they can only be checked after.
-		if (!known || wh.Format != "github") && !(known && equal(bearer(req), wh.Token)) {
+		if !known || (wh.Format != "github" && !equal(bearer(req), wh.Token)) {
 			m.Inc("pushwatch_webhook_rejected_total")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
