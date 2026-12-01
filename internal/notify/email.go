@@ -75,6 +75,9 @@ func (n *email) message(e event.Event, body string) []byte {
 }
 
 func (n *email) Send(ctx context.Context, e event.Event) error {
+	// Registry-controlled strings (tag, actor, URL, ...) must not carry
+	// control characters into the message, whatever the template does.
+	e = cleanEvent(e)
 	body, err := render(n.tpl, e)
 	if err != nil {
 		return err
@@ -131,4 +134,19 @@ func (n *email) Send(ctx context.Context, e event.Event) error {
 		return err
 	}
 	return c.Quit()
+}
+
+// cleanEvent returns e with control characters removed from every string.
+func cleanEvent(e event.Event) event.Event {
+	strip := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, s)
+	}
+	e.Source, e.Registry, e.Repository = strip(e.Source), strip(e.Registry), strip(e.Repository)
+	e.Tag, e.Digest, e.Actor, e.URL = strip(e.Tag), strip(e.Digest), strip(e.Actor), strip(e.URL)
+	return e
 }

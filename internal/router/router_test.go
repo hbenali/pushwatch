@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,5 +112,11 @@ func TestRetryThenSuccess(t *testing.T) {
 	h = r.History()
 	if len(h[0].Deliveries) != 1 || !h[0].Deliveries[0].OK {
 		t.Fatalf("%+v", h[0].Deliveries)
+	}
+}
+
+func TestOneLine(t *testing.T) {
+	if got := oneLine("a\nb\r\nc"); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("%q", got)
 	}
 }

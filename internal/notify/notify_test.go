@@ -158,3 +158,23 @@ func TestEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailStripsControlCharsFromEvent(t *testing.T) {
+	addr, got := fakeSMTP(t)
+	host, port, _ := net.SplitHostPort(addr)
+	p := 0
+	for _, ch := range port {
+		p = p*10 + int(ch-'0')
+	}
+	n, _ := New(config.Notifier{Type: "email", Host: host, Port: p, TLS: "none",
+		From: "push@example.com", To: []string{"ops@example.com"}})
+	e := sample
+	e.Actor = "bob\r\n.\r\nRCPT TO:<evil@example.com>"
+	if err := n.Send(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	msg := <-got
+	if strings.Contains(msg, "\nRCPT TO:") || strings.Contains(msg, "bob\r") || !strings.Contains(msg, "Pushed by: bob.RCPT TO:<evil@example.com>") {
+		t.Fatalf("control characters must be stripped from the body:\n%s", msg)
+	}
+}

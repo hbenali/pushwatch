@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,6 +150,11 @@ func (r *Router) Submit(e event.Event) []string {
 	return names
 }
 
+// oneLine removes line breaks so registry-controlled text cannot forge log lines.
+func oneLine(s string) string {
+	return strings.NewReplacer("\n", " ", "\r", " ").Replace(s)
+}
+
 type constErr string
 
 func (e constErr) Error() string { return string(e) }
@@ -185,7 +191,7 @@ func (r *Router) deliver(ctx context.Context, j job) {
 		if err == nil || attempt >= len(r.backoff) {
 			break
 		}
-		r.log.Warn("notification failed, retrying", "notifier", j.notifier, "ref", j.event.Ref(), "error", err, "in", r.backoff[attempt])
+		r.log.Warn("notification failed, retrying", "notifier", j.notifier, "ref", oneLine(j.event.Ref()), "error", oneLine(err.Error()), "in", r.backoff[attempt])
 		select {
 		case <-ctx.Done():
 			r.finish(j.rec, j.notifier, ctx.Err())
@@ -202,9 +208,9 @@ func (r *Router) finish(rec *Record, notifier string, err error) {
 	if err != nil {
 		d.Error = err.Error()
 		res = "error"
-		r.log.Error("notification failed", "notifier", notifier, "ref", rec.Event.Ref(), "error", err)
+		r.log.Error("notification failed", "notifier", notifier, "ref", oneLine(rec.Event.Ref()), "error", oneLine(err.Error()))
 	} else {
-		r.log.Info("notified", "notifier", notifier, "ref", rec.Event.Ref())
+		r.log.Info("notified", "notifier", notifier, "ref", oneLine(rec.Event.Ref()))
 	}
 	r.m.Inc("pushwatch_notifications_total", "notifier", notifier, "result", res)
 	r.mu.Lock()

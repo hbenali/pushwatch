@@ -22,6 +22,7 @@ LABEL org.opencontainers.image.title="pushwatch" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 COPY --from=build /out/pushwatch /pushwatch
+USER 65532:65532
 ENV PUSHWATCH_CONFIG=/etc/pushwatch/config.yaml
 EXPOSE 8080
 # No shell or curl in distroless: the binary probes itself.
