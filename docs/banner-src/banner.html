@@ -45,7 +45,13 @@
   .bar b { margin-left: 12px; font: 500 12px 'JetBrains Mono', monospace; color: var(--muted); }
   /* crop of the real UI: the log lines, at ~1.25x so the colors read */
   .view { width: 704px; height: 392px; overflow: hidden; position: relative; background: #0d0f12; }
-  .view img { position: absolute; width: 1872px; height: auto; left: -262px; top: -42px; }
+  .view { padding: 14px 18px; }
+  .msg { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  .msg:last-child { border-bottom: 0; }
+  .av { flex: none; width: 36px; height: 36px; border-radius: 9px; background: var(--accent); color: #fff; font: 800 13px Inter, sans-serif; display: flex; align-items: center; justify-content: center; }
+  .who { font-weight: 700; font-size: 14px; } .who small { color: var(--muted); font-weight: 500; margin-left: 8px; }
+  .line { margin-top: 3px; font-size: 15px; } .line code { font-family: 'JetBrains Mono', monospace; color: #6ad19e; background: rgba(106,209,158,0.10); padding: 1px 6px; border-radius: 5px; font-size: 14px; }
+  .meta { margin-top: 5px; font: 400 12px/1.5 'JetBrains Mono', monospace; color: var(--muted); }
   .fade { position: absolute; left: 640px; top: 78px; width: 700px; height: 520px; pointer-events: none;
           background: linear-gradient(90deg, rgba(13,15,18,0.0) 80%, rgba(13,15,18,0.0)); }
 </style></head>
@@ -55,10 +61,20 @@
       <svg viewBox="0 0 20 20" fill="none"><rect x="1" y="1" width="18" height="18" rx="4" stroke="#4f8ef7" stroke-width="1.5"/><path d="M4.5 6.5h11M4.5 10h7M4.5 13.5h9" stroke="#4f8ef7" stroke-width="1.5" stroke-linecap="round"/></svg>
       <span>pushwatch</span>
     </div>
-    <h1>__HEADLINE_LINE_1__<br>__HEADLINE_LINE_2__ <em>__HEADLINE_ACCENT__</em>.</h1>
-    <p class="sub">Get notified when container images are pushed</p>
-    <div class="chips"><span class="chip">__CHIP_1__</span><span class="chip">__CHIP_2__</span><span class="chip">__CHIP_3__</span><span class="chip">__CHIP_4__</span></div>
-    <div class="cmd"><span class="p">$</span><span>__INSTALL_COMMAND__</span></div>
+    <h1>Know the moment<br>an image lands, <em>anywhere</em>.</h1>
+    <p class="sub">Subscribe to registry pushes. Get notified by email, Slack, Discord or webhook.</p>
+    <div class="chips"><span class="chip">Docker Hub</span><span class="chip">GHCR</span><span class="chip">Harbor</span><span class="chip">registry:2</span></div>
+    <div class="cmd"><span class="p">$</span><span>docker run ghcr.io/hbenali/pushwatch</span></div>
   </div>
-  <div class="shot"><div class="bar"><i></i><i></i><i></i><b>__WINDOW_TITLE__</b></div><div class="view"><img src="../screenshots/overview.png"></div></div>
+  <div class="shot"><div class="bar"><i></i><i></i><i></i><b>#releases</b></div><div class="view">
+    <div class="msg"><div class="av">PW</div><div class="body"><div class="who">pushwatch <small>just now</small></div>
+      <div class="line">New push: <code>ghcr.io/hbenali/frontail:2.39.0</code></div>
+      <div class="meta">Digest: sha256:9f2c1e…b7a4<br>Pushed by: hbenali &middot; Source: github</div></div></div>
+    <div class="msg"><div class="av">PW</div><div class="body"><div class="who">pushwatch <small>2 min ago</small></div>
+      <div class="line">New push: <code>docker.io/library/alpine:3.22</code></div>
+      <div class="meta">Digest: sha256:41ab07…c3d9<br>Source: poll</div></div></div>
+    <div class="msg"><div class="av">PW</div><div class="body"><div class="who">pushwatch <small>11 min ago</small></div>
+      <div class="line">New push: <code>harbor.example.com/team/api:v1.8.0</code></div>
+      <div class="meta">Digest: sha256:d0e5a3…1f62<br>Pushed by: ci-bot &middot; Source: harbor</div></div></div>
+  </div></div>
 </div></body></html>

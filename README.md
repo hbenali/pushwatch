@@ -1,4 +1,6 @@
-# pushwatch
+<h1 align="center">
+  <img src="docs/banner.png" alt="pushwatch: get notified when container images are pushed" width="100%">
+</h1>
 
 [![Build, Lint, Test, and Release](https://github.com/hbenali/pushwatch/actions/workflows/push.yml/badge.svg)](https://github.com/hbenali/pushwatch/actions/workflows/push.yml)
 [![CodeQL](https://github.com/hbenali/pushwatch/actions/workflows/codeql.yml/badge.svg)](https://github.com/hbenali/pushwatch/actions/workflows/codeql.yml)
