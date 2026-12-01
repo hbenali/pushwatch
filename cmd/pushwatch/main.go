@@ -76,7 +76,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "healthcheck":
 		err = healthcheck(cfg)
 	default:
-		fmt.Fprintf(stderr, usage, version)
+		_, _ = fmt.Fprintf(stderr, usage, version)
 		return 2
 	}
 	if err != nil {
@@ -163,10 +163,10 @@ func sendTest(cfg *config.Config, names []string, out io.Writer) error {
 		err := nt.Send(ctx, e)
 		cancel()
 		if err != nil {
-			fmt.Fprintf(out, "%s: FAILED: %v\n", n, err)
+			_, _ = fmt.Fprintf(out, "%s: FAILED: %v\n", n, err)
 			failed = true
 		} else {
-			fmt.Fprintf(out, "%s: sent\n", n)
+			_, _ = fmt.Fprintf(out, "%s: sent\n", n)
 		}
 	}
 	if failed {
