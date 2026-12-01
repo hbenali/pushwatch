@@ -51,9 +51,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		def = "/etc/pushwatch/config.yaml"
 	}
 	path := fs.String("config", def, "configuration file (env PUSHWATCH_CONFIG)")
-	if cmd == "version" || cmd == "help" {
+	switch cmd {
+	case "version":
+		_, _ = fmt.Fprintf(stdout, "pushwatch %s (commit %s)\n", version, commit)
+		return 0
+	case "help":
 		_, _ = fmt.Fprintf(stdout, usage, version)
-		_, _ = fmt.Fprintf(stdout, "commit %s\n", commit)
 		return 0
 	}
 	if err := fs.Parse(args); err != nil {
