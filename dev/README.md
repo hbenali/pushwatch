@@ -23,7 +23,8 @@ It uses host networking, because the registry reports the host it was pushed to 
 dev/up.sh                     # create dev signing keys, build pushwatch, start the stack
 dev/release.sh v1 cosign      # stage a multi-arch image, sign it with cosign, tag it: notifications arrive
 dev/release.sh v2 none        # same, unsigned: the badge says "unsigned"
-dev/release.sh v3 notation    # needs the `notation` CLI; uses its own config in dev/keys/xdg
+dev/release.sh v3 cosign3     # cosign 3 sigstore-bundle signature (the cosign 3 default format)
+dev/release.sh v4 notation    # needs the `notation` CLI; uses its own config in dev/keys/xdg
 dev/verify.sh localhost:5055/demo/app:v1      # pushwatch verify, with the stack's trusted keys
 dev/down.sh                   # stop and delete the registry data
 ```
@@ -38,7 +39,7 @@ Watch deliveries: `docker compose -f dev/docker-compose.yml logs -f sink pushwat
 dev/smoke.sh           # KEEP=1 dev/smoke.sh leaves the stack running afterwards
 ```
 
-Starts the stack, releases a cosign-signed, an unsigned and (if `notation` is installed) a notation-signed image, then asserts that the email, the Slack text and the JSON webhook arrived with the platform digests and the right badges (`VERIFIED`, `unsigned`). It runs in CI on every push. It found a real bug in its first run: multi-arch pushes (OCI image indexes) were dropped by the Distribution webhook parser.
+Starts the stack, releases a cosign-signed (classic and cosign 3 bundle), an unsigned and (if `notation` is installed) a notation-signed image, then asserts that the email, the Slack text and the JSON webhook arrived with the platform digests and the right badges (`VERIFIED`, `unsigned`). It runs in CI on every push. It found a real bug in its first run: multi-arch pushes (OCI image indexes) were dropped by the Distribution webhook parser.
 
 ## Files
 

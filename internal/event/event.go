@@ -53,11 +53,36 @@ type Details struct {
 	// Checked: trusted keys or certificates are configured, so signatures were
 	// verified cryptographically. Verified: one verified; VerifiedBy names the
 	// method and key or certificate subject, e.g. "cosign key release".
-	Checked    bool   `json:"checked"`
-	Verified   bool   `json:"verified"`
-	VerifiedBy string `json:"verified_by,omitempty"`
+	Checked bool `json:"checked"`
+	// VerifiedAttestations are in-toto attestations (SLSA provenance, SBOMs)
+	// whose signature verified against a trusted key or keyless identity.
+	VerifiedAttestations []VerifiedAttestation `json:"verified_attestations,omitempty"`
+	Verified             bool                  `json:"verified"`
+	VerifiedBy           string                `json:"verified_by,omitempty"`
 	// Attested: provenance/SBOM attestations are attached (buildx or cosign).
 	Attested bool `json:"attested"`
+}
+
+// VerifiedAttestation is an attestation that verified, with who signed it.
+type VerifiedAttestation struct {
+	Predicate string `json:"predicate"`
+	Signer    string `json:"signer"`
+}
+
+// predicateNames makes common predicate types readable.
+var predicateNames = map[string]string{
+	"https://slsa.dev/provenance/v1":   "SLSA provenance v1",
+	"https://slsa.dev/provenance/v0.2": "SLSA provenance v0.2",
+	"https://spdx.dev/Document":        "SBOM (SPDX)",
+	"https://cyclonedx.org/bom":        "SBOM (CycloneDX)",
+}
+
+// Name is a human-readable predicate type.
+func (a VerifiedAttestation) Name() string {
+	if n, ok := predicateNames[a.Predicate]; ok {
+		return n
+	}
+	return a.Predicate
 }
 
 // Badges lists the verification badges that apply, for notification text.
@@ -79,7 +104,10 @@ func (d *Details) Badges() []string {
 	case d.Checked:
 		b = append(b, "unsigned")
 	}
-	if d.Attested {
+	for _, a := range d.VerifiedAttestations {
+		b = append(b, "attestation VERIFIED ("+a.Name()+", "+a.Signer+")")
+	}
+	if d.Attested && len(d.VerifiedAttestations) == 0 {
 		b = append(b, "attestations found")
 	}
 	if d.MultiArch {

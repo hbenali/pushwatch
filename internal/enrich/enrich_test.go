@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,5 +191,81 @@ func TestEnrichVerifiesWithConfiguredKey(t *testing.T) {
 	e, _ := en.Enrich(context.Background(), event.Event{Registry: host, Repository: "team/app", Tag: "v1"})
 	if !strings.Contains(e.Details.BadgeText(), "unsigned") {
 		t.Fatalf("badge %q", e.Details.BadgeText())
+	}
+}
+
+// Keyless end to end: the real GitHub provenance bundle for
+// docker.io/hbenali/frontail is served as an OCI referrer by a fake registry
+// and verified with the real Sigstore trusted root (a snapshot in testdata).
+func TestEnrichVerifiesKeylessAttestation(t *testing.T) {
+	const (
+		imgHex  = "ecca325892d9242319ec7c7e649ef246b8627f9596e44f4f1a7aad7670866862"
+		san     = "https://github.com/hbenali/frontail/.github/workflows/push.yml@refs/tags/2.39"
+		issuer  = "https://token.actions.githubusercontent.com"
+		bundleT = "application/vnd.dev.sigstore.bundle.v0.3+json"
+	)
+	bundle, err := os.ReadFile("../sigverify/testdata/keyless-github-provenance.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bsum := sha256.Sum256(bundle)
+	bdig := fmt.Sprintf("sha256:%x", bsum)
+	refManifest := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":%q,"digest":%q,"size":%d}]}`, bundleT, bdig, len(bundle))
+	rsum := sha256.Sum256([]byte(refManifest))
+	refDig := fmt.Sprintf("sha256:%x", rsum)
+	fallback := fmt.Sprintf(`{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"artifactType":%q}]}`, refDig, len(refManifest), bundleT)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/manifests/v1"):
+			w.Header().Set("Docker-Content-Digest", "sha256:"+imgHex)
+			_, _ = w.Write([]byte(`{"mediaType":"application/vnd.oci.image.manifest.v1+json"}`))
+		case strings.HasSuffix(p, "/manifests/sha256-"+imgHex):
+			_, _ = w.Write([]byte(fallback))
+		case strings.HasSuffix(p, "/manifests/"+refDig):
+			_, _ = w.Write([]byte(refManifest))
+		case strings.HasSuffix(p, "/blobs/"+bdig):
+			_, _ = w.Write(bundle)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	mk := func(subject string) *Enricher {
+		en, err := New(&config.Config{Verify: config.Verify{
+			Registries: []config.VerifyRegistry{{Host: host, Insecure: true}},
+			Cosign: config.VerifyCosign{Keyless: config.VerifyKeyless{
+				TrustedRootFile: "../sigverify/testdata/sigstore-trusted-root.json",
+				Identities:      []config.KeylessIdentity{{Name: "ci", Issuer: issuer, Subject: subject}},
+			}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return en
+	}
+	ev := event.Event{Registry: host, Repository: "team/app", Tag: "v1"}
+
+	e, err := mk(san).Enrich(context.Background(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := e.Details
+	if len(d.VerifiedAttestations) != 1 || d.VerifiedAttestations[0].Signer != san || d.Verified || d.Signed {
+		t.Fatalf("a verified provenance attestation, not an image signature: %+v", d)
+	}
+	if got, want := d.BadgeText(), "attestation VERIFIED (SLSA provenance v1, "+san+")"; !strings.Contains(got, want) || !strings.Contains(got, "unsigned") {
+		t.Fatalf("verified provenance but no image signature: badge %q", got)
+	}
+
+	// a different expected signer: the attestation is found but not verified
+	e, err = mk("https://github.com/evil/x/.github/workflows/y.yml@refs/heads/main").Enrich(context.Background(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Details; len(d.VerifiedAttestations) != 0 || !d.Attested || !strings.Contains(d.BadgeText(), "attestations found") {
+		t.Fatalf("must not verify for another identity: %+v / %q", d, d.BadgeText())
 	}
 }

@@ -339,3 +339,11 @@ func TestNotationRealEnvelope(t *testing.T) {
 		t.Fatal("must not verify against an empty trust pool")
 	}
 }
+
+func mustECKey(t *testing.T) *ecdsa.PublicKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &k.PublicKey
+}

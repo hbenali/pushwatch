@@ -13,17 +13,18 @@ curl -fsS -X DELETE "$SINK/events" >/dev/null
 curl -fsS -X DELETE "$MAILPIT/api/v1/messages" >/dev/null
 
 STAMP="$(date +%s)"
-SIGNED="v$STAMP-signed"; UNSIGNED="v$STAMP-unsigned"
+SIGNED="v$STAMP-signed"; UNSIGNED="v$STAMP-unsigned"; BUNDLE="v$STAMP-cosign3"
 "$DEV_DIR/release.sh" "$SIGNED" cosign >/dev/null
+"$DEV_DIR/release.sh" "$BUNDLE" cosign3 >/dev/null
 "$DEV_DIR/release.sh" "$UNSIGNED" none >/dev/null
 if command -v notation >/dev/null 2>&1; then NOTATION="v$STAMP-notation"; "$DEV_DIR/release.sh" "$NOTATION" notation >/dev/null; fi
 
 # wait for the deliveries (inspection + retries are asynchronous)
-python3 - "$SINK" "$MAILPIT" "$REG/$REPO" "$SIGNED" "$UNSIGNED" "${NOTATION:-}" <<'PY'
+python3 - "$SINK" "$MAILPIT" "$REG/$REPO" "$SIGNED" "$UNSIGNED" "${NOTATION:-}" "$BUNDLE" <<'PY'
 import json, sys, time, urllib.request
 
-sink, mailpit, image, signed, unsigned, notation = sys.argv[1:7]
-want_tags = [t for t in (signed, unsigned, notation) if t]
+sink, mailpit, image, signed, unsigned, notation, bundle = sys.argv[1:8]
+want_tags = [t for t in (signed, unsigned, notation, bundle) if t]
 
 def get(url):
     with urllib.request.urlopen(url, timeout=5) as r:
@@ -54,6 +55,9 @@ if signed in by_tag:
     d = by_tag[signed].get("details") or {}
     check(d.get("multi_arch") and len(d.get("platforms", [])) >= 2, "signed: multi-arch platforms listed")
     check(d.get("verified") and d.get("verified_by") == "cosign key dev", f"signed: cosign signature VERIFIED (got {d.get('verified_by')!r})")
+if bundle in by_tag:
+    d = by_tag[bundle].get("details") or {}
+    check(d.get("verified") and d.get("verified_by") == "cosign key dev", f"cosign 3 sigstore-bundle signature VERIFIED (got {d.get('verified_by')!r})")
 if unsigned in by_tag:
     d = by_tag[unsigned].get("details") or {}
     check(d.get("checked") and not d.get("verified") and not d.get("signed"), "unsigned: reported unsigned, not verified")

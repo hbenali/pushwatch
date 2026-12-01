@@ -39,7 +39,10 @@ Usage:
   pushwatch healthcheck [-config FILE]          probe /healthz (for Docker)
   pushwatch inspect [-config FILE] IMAGE[:TAG]  show platforms and verification badges
   pushwatch verify [-config FILE] [-key cosign.pub]... [-cert ca.pem]... IMAGE[:TAG|@DIGEST]
-                                     verify cosign / Notation signatures; exit 0 only if one verifies
+                   [-certificate-identity S | -certificate-identity-regexp RE]
+                   [-certificate-oidc-issuer S | -certificate-oidc-issuer-regexp RE] [-trusted-root FILE]
+                                     verify cosign (key or keyless) / Notation signatures and attestations;
+                                     exit 0 only if something verifies
   pushwatch version
 `
 
@@ -60,6 +63,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var keyFiles, certFiles multiFlag
 	fs.Var(&keyFiles, "key", "verify: cosign public key file (repeatable)")
 	fs.Var(&certFiles, "cert", "verify: trusted certificate file for Notation (repeatable)")
+	klSubject := fs.String("certificate-identity", "", "verify: keyless signer identity (exact)")
+	klSubjectRe := fs.String("certificate-identity-regexp", "", "verify: keyless signer identity (regexp, must match the whole identity)")
+	klIssuer := fs.String("certificate-oidc-issuer", "", "verify: keyless OIDC issuer (exact)")
+	klIssuerRe := fs.String("certificate-oidc-issuer-regexp", "", "verify: keyless OIDC issuer (regexp)")
+	trustedRoot := fs.String("trusted-root", "", "verify: Sigstore trusted_root.json (default: public-good instance via TUF)")
 	switch cmd {
 	case "version":
 		_, _ = fmt.Fprintf(stdout, "pushwatch %s (commit %s)\n", version, commit)
@@ -92,6 +100,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = inspect(cfg, fs.Args(), stdout)
 	case "verify":
 		var ok bool
+		if *klSubject != "" || *klSubjectRe != "" || *klIssuer != "" || *klIssuerRe != "" {
+			cfg.Verify.Cosign.Keyless.Identities = append(cfg.Verify.Cosign.Keyless.Identities, config.KeylessIdentity{
+				Name: "cli", Issuer: *klIssuer, IssuerRegexp: *klIssuerRe, Subject: *klSubject, SubjectRegexp: *klSubjectRe})
+			if *trustedRoot != "" {
+				cfg.Verify.Cosign.Keyless.TrustedRootFile = *trustedRoot
+			}
+			if err = cfg.Validate(); err != nil {
+				break
+			}
+		}
 		if ok, err = verify(cfg, keyFiles, certFiles, fs.Args(), stdout); err == nil && !ok {
 			return 1
 		}
@@ -322,14 +340,21 @@ func verify(cfg *config.Config, keyFiles, certFiles []string, args []string, out
 	_, _ = fmt.Fprintf(out, "%s/%s@%s\n", reg, repo, digest)
 	ok := false
 	for _, r := range en.VerifyDigest(ctx, c, repo, digest) {
+		what := r.Method
+		if r.Kind != "" {
+			what += " " + r.Kind
+		}
+		if r.Predicate != "" {
+			what += " " + r.Predicate
+		}
 		switch {
 		case r.Verified:
 			ok = true
-			_, _ = fmt.Fprintf(out, "  %-9s VERIFIED by %s\n", r.Method, r.Signer)
+			_, _ = fmt.Fprintf(out, "  %s: VERIFIED by %s\n", what, r.Signer)
 		case r.Found:
-			_, _ = fmt.Fprintf(out, "  %-9s signature found but NOT verified: %s\n", r.Method, r.Detail)
+			_, _ = fmt.Fprintf(out, "  %s: found but NOT verified: %s\n", what, r.Detail)
 		default:
-			_, _ = fmt.Fprintf(out, "  %-9s no signature (%s)\n", r.Method, r.Detail)
+			_, _ = fmt.Fprintf(out, "  %s: none found (%s)\n", what, r.Detail)
 		}
 	}
 	if !ok {

@@ -72,11 +72,15 @@ func ParseCerts(pemText string) (*x509.CertPool, error) {
 
 // Result is the outcome of one verification method.
 type Result struct {
-	Method   string // "cosign" or "notation"
-	Found    bool   // a signature artifact exists for the digest
-	Verified bool   // at least one signature verified against a trusted key/cert
-	Signer   string // key name or certificate subject when Verified
-	Detail   string // why verification failed (or nothing when Verified)
+	Method string // "cosign", "cosign-keyless" or "notation"
+	Kind   string // "signature" or "attestation" (sigstore bundles); empty otherwise
+	// Predicate is the in-toto predicate type of a verified attestation,
+	// e.g. "https://slsa.dev/provenance/v1".
+	Predicate string
+	Found     bool   // a signature artifact exists for the digest
+	Verified  bool   // at least one signature verified against a trusted key/cert
+	Signer    string // key name or certificate subject when Verified
+	Detail    string // why verification failed (or nothing when Verified)
 }
 
 // Cosign verifies the classic cosign signature artifact of digest against the

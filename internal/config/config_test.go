@@ -82,3 +82,23 @@ func TestVerifyTrustConfigIsValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestKeylessIdentityConfig(t *testing.T) {
+	t.Setenv("SLACK", "https://hooks.example.com/x")
+	good := "verify:\n  cosign:\n    keyless:\n      identities:\n        - {name: ci, issuer: 'https://token.actions.githubusercontent.com', subject_regexp: 'https://github\\.com/me/app/.+'}\n"
+	c, err := Parse([]byte(base + good))
+	if err != nil || len(c.Verify.Cosign.Keyless.Identities) != 1 {
+		t.Fatalf("%v", err)
+	}
+	for name, bad := range map[string]string{
+		"no subject":        "verify:\n  cosign:\n    keyless:\n      identities: [{issuer: 'https://i'}]\n",
+		"no issuer":         "verify:\n  cosign:\n    keyless:\n      identities: [{subject: 's'}]\n",
+		"match-everything":  "verify:\n  cosign:\n    keyless:\n      identities: [{issuer: 'https://i', subject_regexp: '.*'}]\n",
+		"both subject form": "verify:\n  cosign:\n    keyless:\n      identities: [{issuer: 'https://i', subject: 's', subject_regexp: 'x'}]\n",
+		"bad regexp":        "verify:\n  cosign:\n    keyless:\n      identities: [{issuer: 'https://i', subject_regexp: '('}]\n",
+	} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

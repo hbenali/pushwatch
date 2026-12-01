@@ -47,7 +47,28 @@ type Verify struct {
 
 // VerifyCosign lists trusted cosign public keys (PEM, cosign.pub format).
 type VerifyCosign struct {
-	Keys []CosignKey `yaml:"keys"`
+	Keys    []CosignKey   `yaml:"keys"`
+	Keyless VerifyKeyless `yaml:"keyless"`
+}
+
+// VerifyKeyless trusts keyless (Sigstore / Fulcio) signers by identity.
+type VerifyKeyless struct {
+	Identities []KeylessIdentity `yaml:"identities"`
+	// TrustedRootFile is a Sigstore trusted_root.json. Empty = the public-good
+	// instance, fetched through TUF and cached in CacheDir.
+	TrustedRootFile string `yaml:"trusted_root_file"`
+	CacheDir        string `yaml:"cache_dir"` // writable; default next to state_file, else the temp dir
+}
+
+// KeylessIdentity is an expected signer. Set exactly one of issuer /
+// issuer_regexp and one of subject / subject_regexp; regexps must match the
+// whole value.
+type KeylessIdentity struct {
+	Name          string `yaml:"name"`
+	Issuer        string `yaml:"issuer"`
+	IssuerRegexp  string `yaml:"issuer_regexp"`
+	Subject       string `yaml:"subject"`
+	SubjectRegexp string `yaml:"subject_regexp"`
 }
 
 // CosignKey is one trusted public key; Key is the PEM text (use ${file:...}).
@@ -195,6 +216,10 @@ func expand(n *yaml.Node) error {
 	return nil
 }
 
+// Validate checks a configuration that was assembled in code (the CLI adds
+// flags to a loaded one).
+func (c *Config) Validate() error { return c.validate() }
+
 func (c *Config) validate() error {
 	if c.Listen == "" {
 		c.Listen = ":8080"
@@ -259,6 +284,11 @@ func (c *Config) validate() error {
 		}
 		if _, err := sigverify.ParseKey(k.Name, k.Key); err != nil {
 			return fmt.Errorf("verify.cosign.keys[%d] (%s): %w", i, k.Name, err)
+		}
+	}
+	for i, id := range c.Verify.Cosign.Keyless.Identities {
+		if err := (sigverify.Identity{Name: id.Name, Issuer: id.Issuer, IssuerRegexp: id.IssuerRegexp, Subject: id.Subject, SubjectRegexp: id.SubjectRegexp}).Validate(); err != nil {
+			return fmt.Errorf("verify.cosign.keyless.identities[%d]: %w", i, err)
 		}
 	}
 	for i, pemText := range c.Verify.Notation.TrustedCerts {

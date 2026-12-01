@@ -63,47 +63,58 @@ Verification: attestations found, multi-arch
 | `signature VERIFIED (cosign key release)` | the signature verified cryptographically against a key or certificate **you** configured (see below) |
 | `signature NOT verified` | a signature exists but none of your trusted keys/certificates validates it (wrong key, tampered, or made for another digest) |
 | `unsigned` | you configured trusted keys/certificates and the image has no signature at all |
+| `attestation VERIFIED (SLSA provenance v1, <signer>)` | an in-toto attestation (GitHub build provenance, SBOM, ...) whose signature verified against your keys or keyless identity |
 | `attestations found` | provenance/SBOM attestations are attached (buildx attestation manifests, in-toto/SPDX/CycloneDX referrers, or a `.att` tag) |
 | `multi-arch` | the tag is an index with more than one platform; each platform digest is listed |
 
 Docker Hub's *Verified Publisher* and *Sponsored OSS* badges are not exposed by a stable API and are not shown.
 
-### Cryptographic verification (cosign, Notation)
+### Cryptographic verification (cosign, keyless Sigstore, Notation)
 
-`signature found (unverified)` only says an artifact exists. To have pushwatch check signatures, tell it what you trust:
+`signature found (unverified)` only says an artifact exists. To have pushwatch check signatures and attestations, tell it what you trust:
 
 ```yaml
 verify:
   cosign:
     keys:                                  # cosign.pub files; any one may match
       - {name: release, key: "${file:/keys/cosign.pub}"}
+    keyless:                               # Sigstore: who may have signed, not which key
+      identities:
+        - name: ci
+          issuer: https://token.actions.githubusercontent.com
+          subject_regexp: 'https://github\.com/me/app/\.github/workflows/release\.yml@refs/tags/.+'
+      # trusted_root_file: /sigstore/trusted_root.json   # default: the public-good instance via TUF
+      # cache_dir: /data/tuf                              # writable; default: next to state_file
   notation:
     trusted_certs: ["${file:/certs/ca.pem}"]   # CA or self-signed signer certificate(s), PEM
 ```
 
-Notifications then say `signature VERIFIED (cosign key release)`, `signature NOT verified` or `unsigned`. By hand, from the command line (exit status 0 only when a signature verified):
+Notifications then say `signature VERIFIED (cosign key release)`, `signature VERIFIED (cosign keyless <workflow>)`, `attestation VERIFIED (SLSA provenance v1, <workflow>)`, `signature NOT verified` or `unsigned`. By hand, from the command line (exit status 0 only when something verified):
 
 ```sh
 pushwatch verify -key cosign.pub ghcr.io/me/app:1.2.3
+pushwatch verify -certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  -certificate-identity-regexp 'https://github\.com/me/app/\.github/workflows/.+@refs/tags/.+' ghcr.io/me/app:1.2.3
 pushwatch verify -cert ca.pem   registry.example.com/team/app@sha256:...
+```
+
+Pushwatch's own images can be checked this way: GitHub attaches build provenance to every release image, bound to the release workflow.
+
+```sh
+pushwatch verify -certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  -certificate-identity-regexp 'https://github\.com/hbenali/pushwatch/\.github/workflows/push\.yml@refs/tags/.+' \
+  ghcr.io/hbenali/pushwatch:0.3.0
 ```
 
 What is checked:
 
 | | Supported | Not supported |
 | --- | --- | --- |
-| **cosign** | key-pair signatures stored as the classic `sha256-<digest>.sig` artifact (ECDSA, RSA, Ed25519 public keys). The payload must name the pushed digest, so a signature cannot be replayed onto another image. Tested against the real `cosign` 2.5 | keyless signing (Fulcio certificates, Rekor transparency log), signatures stored only as sigstore bundles; use `cosign verify` for those |
-| **Notation** | JWS signatures (ES256/384/512, PS256/384/512) found through the OCI referrers API or the tag fallback; the certificate chain must lead to one of your `trusted_certs` and the payload must name the digest. Works on registries without the referrers API (tag-schema fallback). Tested against the real `notation` 1.3.2 (PS256 / RSA) | COSE envelopes, trust-policy scopes and identities, revocation (CRL/OCSP), timestamp countersignatures |
+| **cosign, key pair** | the classic `sha256-<digest>.sig` artifact (cosign 1/2: ECDSA, RSA, Ed25519 public keys) **and** sigstore bundles (what cosign 3 writes by default: a DSSE statement with the `https://sigstore.dev/cosign/sign/v1` predicate). The signed digest must be the pushed image's, so a signature cannot be replayed onto another image. Tested against the real `cosign` 2.5 and 3.0 | |
+| **cosign / Sigstore, keyless** | sigstore bundles signed with a Fulcio certificate: the certificate chain, the signed certificate timestamp, transparency-log inclusion and the signer's identity (OIDC issuer and certificate subject, both required; regexps must match the **whole** identity and `.*`-style patterns are refused) are checked with [sigstore-go](https://github.com/sigstore/sigstore-go) against the Sigstore trusted root. Covers `cosign sign` bundles and **attestations** (GitHub build provenance, SLSA, SBOMs), reported separately. Tested against GitHub's real build attestations | the legacy keyless `.sig` format (certificate in layer annotations), private Sigstore instances' timestamp authorities beyond what the trusted root lists, certificate extensions other than issuer and subject |
+| **Notation** | JWS signatures (ES256/384/512, PS256/384/512) found through the OCI referrers API or the tag fallback; the certificate chain must lead to one of your `trusted_certs` and the payload must name the digest. Tested against the real `notation` 1.3.2 | COSE envelopes, trust-policy scopes and identities, revocation (CRL/OCSP), timestamp countersignatures |
 
-A signature that pushwatch cannot verify is reported as not verified, never as verified.
-
-Only registries on an allowlist are contacted (`docker.io`, `ghcr.io`, `quay.io`, every poll target and webhook `registry`, plus `verify.registries`), because the registry host in a webhook payload is attacker-influenced. Inspection runs off the request path with a 20 s limit; if it fails the notification is sent without the extra lines. Turn it off with `verify.enabled: false`. Try it from the command line:
-
-```sh
-pushwatch inspect nginx:latest        # works without a config file for docker.io, ghcr.io, quay.io
-```
-
-The webhook notifier's JSON body carries the same data under `details`.
+A signature that pushwatch cannot verify is reported as not verified, never as verified. Keyless verification needs the Sigstore trusted root: by default it is fetched through TUF (network access to `tuf-repo-cdn.sigstore.dev`, cached in `cache_dir`, refreshed every 12 hours); offline, pass a `trusted_root_file`.
 
 ## Subscriptions
 

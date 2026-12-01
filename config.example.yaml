@@ -67,8 +67,15 @@ verify:
 # Also usable by hand: pushwatch verify -key cosign.pub IMAGE
 # verify:
 #   cosign:
-#     keys:
+#     keys:                                   # classic .sig artifacts and cosign 3 bundles
 #       - {name: release, key: "${file:/keys/cosign.pub}"}
+#     keyless:                                # Sigstore: trust a signer identity, not a key
+#       identities:
+#         - name: ci
+#           issuer: https://token.actions.githubusercontent.com
+#           subject_regexp: 'https://github\.com/me/app/\.github/workflows/release\.yml@refs/tags/.+'
+#       # trusted_root_file: /sigstore/trusted_root.json   # default: public-good via TUF
+#       # cache_dir: /data/tuf                              # must be writable
 #   notation:
 #     trusted_certs: ["${file:/certs/ca.pem}"]
 
